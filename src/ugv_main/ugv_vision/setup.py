@@ -30,7 +30,10 @@ setup(
             'apriltag_ctrl = ugv_vision.apriltag_ctrl:main',
             'apriltag_track_0 = ugv_vision.apriltag_track_0:main',
             'apriltag_track_1 = ugv_vision.apriltag_track_1:main',
-            'apriltag_track_2 = ugv_vision.apriltag_track_2:main'
+            'apriltag_track_2 = ugv_vision.apriltag_track_2:main',
+            'dead_chicken_detector = ugv_vision.dead_chicken_detector:main',
+            'apriltag_detector = ugv_vision.apriltag_detector:main',
+            'final_approach = ugv_vision.final_approach:main',
         ],
     },
 )

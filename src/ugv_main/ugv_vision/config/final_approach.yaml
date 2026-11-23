@@ -1,0 +1,25 @@
+final_approach:
+  ros__parameters:
+    # Geometry, from the tape measurements (plan 1.6-1.8). Placeholders until measured.
+    u_target: 640.0          # px, jaw centre line column (1280x720 image)
+    u_target_slope: 0.0      # px per bottom row, for an off-centre camera
+    v_stop: 680.0            # px, bbox bottom row with the carcass between the jaws
+    blind_distance: 0.0      # m after v_stop on odometry; 0 = carcass visible to the end
+    # Control
+    align_tolerance: 20.0    # px
+    realign_threshold: 60.0  # px
+    angular_gain: 0.002      # rad/s per px
+    max_angular: 0.2
+    max_linear: 0.08
+    slow_linear: 0.04
+    slow_rows: 80.0          # px above v_stop
+    heading_gain: 1.0        # blind segment
+    # Safety
+    max_jump: 150.0          # px, target association
+    lost_timeout: 1.0
+    lost_wait: 2.0
+    timeout: 60.0
+    max_distance: 2.5
+    detections_topic: /dead_chicken/detections_cam
+    odom_frame: odom
+    robot_base_frame: base_footprint
