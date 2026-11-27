@@ -13,7 +13,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl gnupg2 lsb
     && apt-get update && apt-get install -y --no-install-recommends \
        ros-humble-ros-base ros-humble-vision-msgs python3-numpy \
     && (python3 -c "import cv2" 2>/dev/null || apt-get install -y --no-install-recommends python3-opencv) \
-    && (python3 -c "import tensorrt" 2>/dev/null || apt-get install -y --no-install-recommends python3-libnvinfer) \
+    && (test -d /usr/lib/python3.10/dist-packages/tensorrt || apt-get install -y --no-install-recommends python3-libnvinfer) \
     && rm -rf /var/lib/apt/lists/*
 
 COPY fastdds_udp.xml /fastdds_udp.xml
@@ -22,6 +22,8 @@ ENV FASTRTPS_DEFAULT_PROFILES_FILE=/fastdds_udp.xml \
     RMW_IMPLEMENTATION=rmw_fastrtps_cpp \
     PYTHONPATH=/ugv_vision
 
-RUN python3 -c "import tensorrt, cv2, numpy; print('TensorRT', tensorrt.__version__, 'OpenCV', cv2.__version__)"
+# tensorrt only imports at run time: --runtime nvidia mounts the Jetson libs (libnvdla_compiler...) from the host
+RUN python3 -c "import cv2, numpy; print('OpenCV', cv2.__version__)" \
+    && test -d /usr/lib/python3.10/dist-packages/tensorrt
 
 CMD ["bash", "-c", "source /opt/ros/humble/setup.bash && exec python3 -m ugv_vision.dead_chicken_detector --ros-args -p engine:=/weights/best.engine"]
