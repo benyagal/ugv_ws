@@ -13,8 +13,8 @@ final_approach:
     max_angular: 0.3
     min_angular: 0.15        # rad/s, in-place floor: smaller turns do not break loose (driver FF ~40 duty)
     focal_px: 930.0          # px, 1280 px over the ~69 deg horizontal field of view; ALIGN turn angle
-    max_linear: 0.08
-    slow_linear: 0.04
+    max_linear: 0.12
+    slow_linear: 0.08
     slow_rows: 80.0          # px above v_stop
     heading_gain: 1.0        # blind segment
     heading_deadband: 3.0    # deg, blind segment: straight (driver holds zero yaw rate) below this
