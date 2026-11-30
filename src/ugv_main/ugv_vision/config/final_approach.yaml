@@ -16,6 +16,7 @@ final_approach:
     slow_linear: 0.04
     slow_rows: 80.0          # px above v_stop
     heading_gain: 1.0        # blind segment
+    heading_deadband: 3.0    # deg, blind segment: straight (driver holds zero yaw rate) below this
     # Safety
     max_jump: 150.0          # px, target association
     lost_timeout: 1.0

@@ -10,7 +10,7 @@
             off-centre camera sees the jaw line at a distance-dependent column).
   APPROACH  creep forward with heading correction from the column error, slower
             within slow_rows of v_stop; back to ALIGN above realign_threshold.
-  BLIND     bbox bottom reached v_stop: drive blind_distance straight on odometry
+  BLIND     bbox bottom reached v_stop and aligned: drive blind_distance straight on odometry
             (0 = none: the carcass stays visible until it is between the jaws).
   STUCK     no visual progress for stuck_time (ALIGN: column error not shrinking,
             APPROACH: bbox bottom not growing, by stuck_progress px): back off
@@ -71,6 +71,7 @@ class FinalApproach(Node):
         self.slow_linear = p('slow_linear', 0.12).value
         self.slow_rows = p('slow_rows', 80.0).value
         self.heading_gain = p('heading_gain', 1.0).value
+        self.heading_deadband = math.radians(p('heading_deadband', 3.0).value)
         self.max_jump = p('max_jump', 150.0).value
         self.lost_timeout = p('lost_timeout', 1.0).value
         self.lost_wait = p('lost_wait', 2.0).value
@@ -221,10 +222,12 @@ class FinalApproach(Node):
                 if age > self.lost_timeout + self.lost_wait:
                     raise Failed(f'detection lost for {age:.1f} s')
                 continue
-            if bottom >= self.v_stop:
-                break
             err = u - self._u_target(bottom)
-            if aligning and abs(err) <= self.align_tolerance:
+            if bottom >= self.v_stop:
+                if abs(err) <= self.align_tolerance:
+                    break
+                aligning = True  # the blind segment cannot correct the heading any more
+            elif aligning and abs(err) <= self.align_tolerance:
                 aligning = False
             elif not aligning and abs(err) > self.realign_threshold:
                 aligning = True
@@ -254,6 +257,9 @@ class FinalApproach(Node):
                 v = self.slow_linear
             else:
                 v = self.max_linear
+            if not aligning and abs(err) <= self.align_tolerance:
+                # any nonzero w gets the driver's stiction offset at creep speed: zig-zag
+                w = 0.0
             self._publish(v, w)
 
         self.get_logger().info(f'v_stop reached (bottom {bottom:.0f}, column error '
@@ -283,7 +289,8 @@ class FinalApproach(Node):
             elif time.monotonic() - best_t > self.stuck_time:
                 raise Failed(f'stuck in BLIND after {along:.2f} m')
             yaw_err = math.atan2(math.sin(yaw - yaw0), math.cos(yaw - yaw0))
-            self._publish(self.slow_linear, clamp(-self.heading_gain * yaw_err, self.max_angular))
+            w = 0.0 if abs(yaw_err) <= self.heading_deadband else -self.heading_gain * yaw_err
+            self._publish(self.slow_linear, clamp(w, self.max_angular))
 
     def _search(self, start):
         """Stop-and-go turn until a detection; its own timeout budget."""
