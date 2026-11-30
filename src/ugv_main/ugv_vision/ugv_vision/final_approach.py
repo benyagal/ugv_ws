@@ -2,6 +2,9 @@
 """Visual servo final approach to a dead chicken (plan 6.4).
 
 /final_approach action (ugv_interface/Behavior, command 'approach'):
+  SEARCH    nothing seen at the start: turn in place search_step degrees at a time,
+            stand still search_settle + search_dwell s after each step (sharp frame),
+            up to search_max degrees; a step that does not turn -> back off (stuck).
   ALIGN     turn in place until the bbox centre column is within align_tolerance
             of u_target (u_target + u_target_slope * bbox bottom row, because an
             off-centre camera sees the jaw line at a distance-dependent column).
@@ -77,6 +80,11 @@ class FinalApproach(Node):
         self.stuck_progress = p('stuck_progress', 5.0).value
         self.stuck_retries = p('stuck_retries', 2).value
         self.stuck_backoff = p('stuck_backoff', 0.15).value
+        self.search_max = p('search_max', 360.0).value
+        self.search_step = p('search_step', 30.0).value
+        self.search_angular = p('search_angular', 0.2).value
+        self.search_settle = p('search_settle', 0.5).value
+        self.search_dwell = p('search_dwell', 1.0).value
 
         self._lock = threading.Lock()
         self._dets = []  # latest message: [(u, bottom, area)]
@@ -115,10 +123,11 @@ class FinalApproach(Node):
             if math.hypot(u - u0, b - b0) <= self.max_jump:
                 self._target, self._target_t = (u, b), now
 
-    def _lock_target(self):
-        """Largest bbox of a fresh message, or None."""
+    def _lock_target(self, since=0.0):
+        """Largest bbox of a fresh message received after since, or None."""
         with self._lock:
-            if self._dets and time.monotonic() - self._dets_t <= self.lost_timeout:
+            if (self._dets and self._dets_t >= since
+                    and time.monotonic() - self._dets_t <= self.lost_timeout):
                 u, b, _ = max(self._dets, key=lambda d: d[2])
                 self._target, self._target_t = (u, b), time.monotonic()
                 return self._target
@@ -195,7 +204,8 @@ class FinalApproach(Node):
             self._tick(deadline, start)
             target = self._lock_target()
             if target is None and time.monotonic() - t0 > self.lost_timeout + self.lost_wait:
-                raise Failed('no detection')
+                target = self._search(start)
+                deadline = time.monotonic() + self.timeout
         first_err = target[0] - self._u_target(target[1])
         self.get_logger().info(f'target locked: column {target[0]:.0f}, bottom {target[1]:.0f}')
 
@@ -274,6 +284,54 @@ class FinalApproach(Node):
                 raise Failed(f'stuck in BLIND after {along:.2f} m')
             yaw_err = math.atan2(math.sin(yaw - yaw0), math.cos(yaw - yaw0))
             self._publish(self.slow_linear, clamp(-self.heading_gain * yaw_err, self.max_angular))
+
+    def _search(self, start):
+        """Stop-and-go turn until a detection; its own timeout budget."""
+        if self.search_max <= 0.0:
+            raise Failed('no detection')
+        self.get_logger().info(f'no detection: searching up to {self.search_max:.0f} deg '
+                               f'in {self.search_step:.0f} deg steps')
+        deadline = time.monotonic() + self.timeout
+        step = math.radians(self.search_step)
+        turned, stucks = 0.0, 0
+        while turned < math.radians(self.search_max) - 0.01:
+            moved = self._turn(step, start, deadline)
+            turned += abs(moved)
+            if abs(moved) < step / 2:
+                stucks += 1
+                if stucks > self.stuck_retries:
+                    raise Failed(f'stuck while searching ({self.stuck_retries} back-offs did not help)')
+                self.get_logger().warn(f'search: turned only {math.degrees(moved):.0f} deg, '
+                                       f'backing off {self.stuck_backoff} m')
+                self._back_off(start, deadline)
+            self._hold(self.search_settle, start, deadline)
+            since = time.monotonic()
+            while time.monotonic() - since < self.search_dwell:
+                self._tick(deadline, start)
+                self._stop()
+                target = self._lock_target(since)
+                if target is not None:
+                    self.get_logger().info(f'search: found after {math.degrees(turned):.0f} deg')
+                    return target
+        raise Failed(f'no detection after a {math.degrees(turned):.0f} deg search')
+
+    def _turn(self, angle, start, deadline):
+        """Turn in place by angle on odometry yaw; time-limited, returns the angle turned."""
+        pose = self._pose()
+        if pose is None:
+            raise Failed('TF lost')
+        prev, turned = pose[2], 0.0
+        end = time.monotonic() + abs(angle) / self.search_angular + self.stuck_time
+        while abs(turned) < abs(angle) and time.monotonic() < end:
+            self._tick(deadline, start)
+            pose = self._pose()
+            if pose is None:
+                raise Failed('TF lost')
+            turned += math.atan2(math.sin(pose[2] - prev), math.cos(pose[2] - prev))
+            prev = pose[2]
+            self._publish(0.0, math.copysign(self.search_angular, angle))
+        self._stop()
+        return turned
 
     def _back_off(self, start, deadline):
         """Reverse stuck_backoff m straight on odometry; time-limited, it may be stuck too."""

@@ -28,6 +28,13 @@ final_approach:
     stuck_progress: 5.0      # px
     stuck_retries: 2
     stuck_backoff: 0.15      # m
+    # Search when nothing is seen at the start: stop-and-go turn, still camera for a sharp frame.
+    # It has its own timeout budget; the approach gets a fresh one after the target is found.
+    search_max: 360.0        # deg, 0 = no search (fail at once)
+    search_step: 30.0        # deg, below the camera's horizontal field of view (~69 deg)
+    search_angular: 0.2      # rad/s, above min_angular
+    search_settle: 0.5       # s still before frames count (motion blur, detector latency)
+    search_dwell: 1.0        # s looking per step
     detections_topic: /dead_chicken/detections_cam
     odom_frame: odom
     robot_base_frame: base_footprint
