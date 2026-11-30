@@ -6,10 +6,11 @@ final_approach:
     v_stop: 680.0            # px, bbox bottom row with the carcass between the jaws
     blind_distance: 0.0      # m after v_stop on odometry; 0 = carcass visible to the end
     # Control
-    align_tolerance: 20.0    # px
+    align_tolerance: 30.0    # px, ~1.6 deg; keep above the overshoot at min_angular
     realign_threshold: 60.0  # px
     angular_gain: 0.002      # rad/s per px
-    max_angular: 0.2
+    max_angular: 0.3
+    min_angular: 0.15        # rad/s, in-place floor: smaller turns do not break loose (driver FF ~40 duty)
     max_linear: 0.08
     slow_linear: 0.04
     slow_rows: 80.0          # px above v_stop
@@ -20,6 +21,13 @@ final_approach:
     lost_wait: 2.0
     timeout: 60.0
     max_distance: 2.5
+    # Stuck: no visual progress (ALIGN column error shrinking / APPROACH bbox bottom
+    # growing by stuck_progress px) for stuck_time -> back off, retry; raise stuck_time
+    # if it triggers falsely far away (slow bottom-row growth).
+    stuck_time: 4.0          # s, above the driver stall detection (2 s)
+    stuck_progress: 5.0      # px
+    stuck_retries: 2
+    stuck_backoff: 0.15      # m
     detections_topic: /dead_chicken/detections_cam
     odom_frame: odom
     robot_base_frame: base_footprint

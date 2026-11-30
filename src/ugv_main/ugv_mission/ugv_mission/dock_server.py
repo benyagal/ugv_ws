@@ -68,14 +68,14 @@ class DockServer(Node):
         self.baseline_time = p('baseline_time', 2.0).value
         self.charge_rise = p('charge_rise', 0.2).value
         self.charge_hold = p('charge_hold', 0.5).value
-        self.confirm_time = p('confirm_time', 15.0).value
+        self.confirm_time = p('confirm_time', 35.0).value
         self.stuck_time = p('stuck_time', 3.0).value
         self.retreat_distance = p('retreat_distance', 0.5).value
         self.retry_push = p('retry_push', 0.2).value
         self.attempts = p('attempts', 3).value
         self.undock_distance = p('undock_distance', 1.0).value
         self.undock_speed = p('undock_speed', 0.15).value
-        self.timeout = p('timeout', 150.0).value
+        self.timeout = p('timeout', 200.0).value
         self.global_frame = p('global_frame', 'map').value
         predock = p('predock_pose', [], ParameterDescriptor(dynamic_typing=True)).value
         if predock and len(predock) != 3:

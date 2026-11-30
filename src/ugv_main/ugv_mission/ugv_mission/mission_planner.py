@@ -90,7 +90,7 @@ class MissionPlanner(Node):
         self.storage_capacity = p('storage_capacity', 3).value
         self.dock_voltage = p('dock_voltage', 0.0).value
         dock_action = p('dock_action', '/dock').value
-        self.dock_timeout = p('dock_timeout', 180.0).value
+        self.dock_timeout = p('dock_timeout', 240.0).value
         any_type = ParameterDescriptor(dynamic_typing=True)
         self.unload_pose = self._pose_param(p('unload_pose', [], any_type).value, 'unload_pose')
         self.predock_pose = self._pose_param(p('predock_pose', [], any_type).value, 'predock_pose')

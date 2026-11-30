@@ -9,6 +9,10 @@
             within slow_rows of v_stop; back to ALIGN above realign_threshold.
   BLIND     bbox bottom reached v_stop: drive blind_distance straight on odometry
             (0 = none: the carcass stays visible until it is between the jaws).
+  STUCK     no visual progress for stuck_time (ALIGN: column error not shrinking,
+            APPROACH: bbox bottom not growing, by stuck_progress px): back off
+            stuck_backoff m and start again with ALIGN; after stuck_retries FAIL.
+            BLIND: no odometry progress for stuck_time -> FAIL.
   DONE / FAIL (reason logged).
 Follows one target: the largest bbox at the start, then the nearest one to it.
 Publishes straight to cmd_vel: call it only while Nav2 is idle.
@@ -55,11 +59,12 @@ class FinalApproach(Node):
         self.u_target_slope = p('u_target_slope', 0.0).value
         self.v_stop = p('v_stop', 680.0).value
         self.blind_distance = p('blind_distance', 0.0).value
-        self.align_tolerance = p('align_tolerance', 20.0).value
+        self.align_tolerance = p('align_tolerance', 30.0).value
         self.realign_threshold = p('realign_threshold', 60.0).value
         self.angular_gain = p('angular_gain', 0.002).value
-        self.max_angular = p('max_angular', 0.2).value
-        self.max_linear = p('max_linear', 0.15).value
+        self.max_angular = p('max_angular', 0.3).value
+        self.min_angular = p('min_angular', 0.15).value
+        self.max_linear = p('max_linear', 0.18).value
         self.slow_linear = p('slow_linear', 0.12).value
         self.slow_rows = p('slow_rows', 80.0).value
         self.heading_gain = p('heading_gain', 1.0).value
@@ -68,6 +73,10 @@ class FinalApproach(Node):
         self.lost_wait = p('lost_wait', 2.0).value
         self.timeout = p('timeout', 60.0).value
         self.max_distance = p('max_distance', 2.5).value
+        self.stuck_time = p('stuck_time', 4.0).value
+        self.stuck_progress = p('stuck_progress', 5.0).value
+        self.stuck_retries = p('stuck_retries', 2).value
+        self.stuck_backoff = p('stuck_backoff', 0.15).value
 
         self._lock = threading.Lock()
         self._dets = []  # latest message: [(u, bottom, area)]
@@ -191,11 +200,14 @@ class FinalApproach(Node):
         self.get_logger().info(f'target locked: column {target[0]:.0f}, bottom {target[1]:.0f}')
 
         aligning = True
+        stucks = 0
+        mode = None  # progress reference: (mode, best metric, time of best)
         while True:
             self._tick(deadline, start)
             u, bottom, age = self._tracked()
             if age > self.lost_timeout:
                 self._stop()
+                mode = None
                 if age > self.lost_timeout + self.lost_wait:
                     raise Failed(f'detection lost for {age:.1f} s')
                 continue
@@ -206,9 +218,28 @@ class FinalApproach(Node):
                 aligning = False
             elif not aligning and abs(err) > self.realign_threshold:
                 aligning = True
+
+            now = time.monotonic()
+            phase = 'ALIGN' if aligning else 'APPROACH'
+            metric = -abs(err) if aligning else bottom
+            if mode is None or mode[0] != phase or metric >= mode[1] + self.stuck_progress:
+                mode = (phase, metric, now)
+            elif now - mode[2] > self.stuck_time:
+                stucks += 1
+                if stucks > self.stuck_retries:
+                    raise Failed(f'stuck in {phase} ({self.stuck_retries} back-offs did not help)')
+                self.get_logger().warn(
+                    f'stuck in {phase} (column error {err:.0f} px, bottom {bottom:.0f}): '
+                    f'backing off {self.stuck_backoff} m, retry {stucks}/{self.stuck_retries}')
+                self._back_off(start, deadline)
+                aligning, mode = True, None
+                continue
+
             w = clamp(-self.angular_gain * err, self.max_angular)
             if aligning:
                 v = 0.0
+                # below this the driver cannot break the in-place turn loose
+                w = math.copysign(max(abs(w), self.min_angular), w)
             elif bottom >= self.v_stop - self.slow_rows:
                 v = self.slow_linear
             else:
@@ -227,16 +258,47 @@ class FinalApproach(Node):
         if here is None:
             raise Failed('TF lost')
         x0, y0, yaw0 = here
+        best, best_t = 0.0, time.monotonic()
         while True:
             self._tick(deadline, start)
             pose = self._pose()
             if pose is None:
                 raise Failed('TF lost')
             x, y, yaw = pose
-            if (x - x0) * math.cos(yaw0) + (y - y0) * math.sin(yaw0) >= self.blind_distance:
+            along = (x - x0) * math.cos(yaw0) + (y - y0) * math.sin(yaw0)
+            if along >= self.blind_distance:
                 return
+            if along >= best + 0.02:
+                best, best_t = along, time.monotonic()
+            elif time.monotonic() - best_t > self.stuck_time:
+                raise Failed(f'stuck in BLIND after {along:.2f} m')
             yaw_err = math.atan2(math.sin(yaw - yaw0), math.cos(yaw - yaw0))
             self._publish(self.slow_linear, clamp(-self.heading_gain * yaw_err, self.max_angular))
+
+    def _back_off(self, start, deadline):
+        """Reverse stuck_backoff m straight on odometry; time-limited, it may be stuck too."""
+        self._stop()
+        here = self._pose()
+        if here is None:
+            raise Failed('TF lost')
+        x0, y0, yaw0 = here
+        end = time.monotonic() + self.stuck_backoff / max(self.slow_linear, 0.02) + 2.0
+        while time.monotonic() < end:
+            self._tick(deadline, start)
+            pose = self._pose()
+            if pose is None:
+                raise Failed('TF lost')
+            if (pose[0] - x0) * math.cos(yaw0) + (pose[1] - y0) * math.sin(yaw0) <= -self.stuck_backoff:
+                break
+            self._publish(-self.slow_linear, 0.0)
+        self._stop()
+        self._hold(0.5, start, deadline)
+
+    def _hold(self, duration, start, deadline):
+        end = time.monotonic() + duration
+        while time.monotonic() < end:
+            self._tick(deadline, start)
+            self._stop()
 
     # ----------------------------------------------------------------- helpers
 

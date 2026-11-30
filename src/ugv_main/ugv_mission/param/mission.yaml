@@ -30,7 +30,7 @@ mission_planner:
     # unload_pose: [0.0, 0.0, 0.0]
 
     dock_action: /dock        # "" = stop at predock_pose without docking
-    dock_timeout: 180.0       # s, per dock / undock call
+    dock_timeout: 240.0       # s, per dock / undock call
 
     dock_voltage: 0.0         # V, go home below this (held 10 s); 0 = disabled until the battery is known
 
@@ -50,11 +50,11 @@ dock_server:
     baseline_time: 2.0        # s, standing still before the drive, resting voltage
     charge_rise: 0.15         # V above the resting voltage = charging; 0.1 V steps, so >= 0.2 V (0.2 fails on float32)
     charge_hold: 0.5          # s, rise must last this long
-    confirm_time: 15.0        # s, max standing wait after stopping; the charger switches on with a delay after contact
+    confirm_time: 35.0        # s, max standing wait after stopping; the charger voltage appears ~30 s after contact
     stuck_time: 3.0           # s without 2 cm progress = stuck
     retreat_distance: 0.5     # m, back-off before a retry
     retry_push: 0.2           # m, a retry ends this far past the previous stop (wheel slip on the charger)
     attempts: 3
     undock_distance: 1.0      # m, straight back off the charger
     undock_speed: 0.15        # m/s
-    timeout: 150.0            # s, whole dock / undock (keep below mission_planner dock_timeout)
+    timeout: 200.0            # s, whole dock / undock, 3 attempts x ~50 s (keep below mission_planner dock_timeout)
