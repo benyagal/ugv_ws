@@ -5,8 +5,9 @@
   SEARCH    nothing seen at the start: turn in place search_step degrees at a time,
             stand still search_settle + search_dwell s after each step (sharp frame),
             up to search_max degrees; a step that does not turn -> back off (stuck).
-  ALIGN     turn in place until the bbox centre column is within align_tolerance
-            of u_target (u_target + u_target_slope * bbox bottom row, because an
+  ALIGN     stop-and-go: turn in place on odometry by atan(column error / focal_px), stand
+            still for a sharp frame, repeat until the bbox centre column is within
+            align_tolerance of u_target (u_target + u_target_slope * bbox bottom row, because an
             off-centre camera sees the jaw line at a distance-dependent column).
   APPROACH  creep forward with heading correction from the column error, slower
             within slow_rows of v_stop; back to ALIGN above realign_threshold.
@@ -67,6 +68,7 @@ class FinalApproach(Node):
         self.angular_gain = p('angular_gain', 0.002).value
         self.max_angular = p('max_angular', 0.3).value
         self.min_angular = p('min_angular', 0.15).value
+        self.focal_px = p('focal_px', 930.0).value
         self.max_linear = p('max_linear', 0.18).value
         self.slow_linear = p('slow_linear', 0.12).value
         self.slow_rows = p('slow_rows', 80.0).value
@@ -90,6 +92,7 @@ class FinalApproach(Node):
         self._lock = threading.Lock()
         self._dets = []  # latest message: [(u, bottom, area)]
         self._dets_t = 0.0
+        self._msgs = 0
         self._target = None  # (u, bottom)
         self._target_t = 0.0
         self._busy = False
@@ -116,6 +119,7 @@ class FinalApproach(Node):
                  d.bbox.size_x * d.bbox.size_y) for d in msg.detections]
         now = time.monotonic()
         with self._lock:
+            self._msgs += 1
             self._dets, self._dets_t = dets, now
             if self._target is None or not dets:
                 return
@@ -212,16 +216,25 @@ class FinalApproach(Node):
 
         aligning = True
         stucks = 0
-        mode = None  # progress reference: (mode, best metric, time of best)
+        mode = None  # APPROACH progress reference: (best bottom, time of best)
+        lost_since = None
         while True:
             self._tick(deadline, start)
             u, bottom, age = self._tracked()
+            now = time.monotonic()
             if age > self.lost_timeout:
                 self._stop()
                 mode = None
-                if age > self.lost_timeout + self.lost_wait:
+                if lost_since is None:
+                    lost_since = now
+                # stopped and sharp again: take the largest bbox if the old one is not matched
+                if (now - lost_since > self.search_settle
+                        and self._lock_target(lost_since + self.search_settle) is not None):
+                    self.get_logger().warn('target lost, re-locked on the largest detection')
+                elif age > self.lost_timeout + self.lost_wait:
                     raise Failed(f'detection lost for {age:.1f} s')
                 continue
+            lost_since = None
             err = u - self._u_target(bottom)
             if bottom >= self.v_stop:
                 if abs(err) <= self.align_tolerance:
@@ -232,12 +245,17 @@ class FinalApproach(Node):
             elif not aligning and abs(err) > self.realign_threshold:
                 aligning = True
 
-            now = time.monotonic()
-            phase = 'ALIGN' if aligning else 'APPROACH'
-            metric = -abs(err) if aligning else bottom
-            if mode is None or mode[0] != phase or metric >= mode[1] + self.stuck_progress:
-                mode = (phase, metric, now)
-            elif now - mode[2] > self.stuck_time:
+            if aligning:
+                mode = None
+                if self._align_step(err, start, deadline):
+                    continue
+                phase = 'ALIGN'
+            elif mode is None or bottom >= mode[0] + self.stuck_progress:
+                mode = (bottom, now)
+                phase = None
+            else:
+                phase = 'APPROACH' if now - mode[1] > self.stuck_time else None
+            if phase is not None:
                 stucks += 1
                 if stucks > self.stuck_retries:
                     raise Failed(f'stuck in {phase} ({self.stuck_retries} back-offs did not help)')
@@ -248,18 +266,10 @@ class FinalApproach(Node):
                 aligning, mode = True, None
                 continue
 
-            w = clamp(-self.angular_gain * err, self.max_angular)
-            if aligning:
-                v = 0.0
-                # below this the driver cannot break the in-place turn loose
-                w = math.copysign(max(abs(w), self.min_angular), w)
-            elif bottom >= self.v_stop - self.slow_rows:
-                v = self.slow_linear
-            else:
-                v = self.max_linear
-            if not aligning and abs(err) <= self.align_tolerance:
-                # any nonzero w gets the driver's stiction offset at creep speed: zig-zag
-                w = 0.0
+            v = self.slow_linear if bottom >= self.v_stop - self.slow_rows else self.max_linear
+            # any nonzero w gets the driver's stiction offset at creep speed: zig-zag
+            w = 0.0 if abs(err) <= self.align_tolerance else clamp(-self.angular_gain * err,
+                                                                   self.max_angular)
             self._publish(v, w)
 
         self.get_logger().info(f'v_stop reached (bottom {bottom:.0f}, column error '
@@ -292,17 +302,37 @@ class FinalApproach(Node):
             w = 0.0 if abs(yaw_err) <= self.heading_deadband else -self.heading_gain * yaw_err
             self._publish(self.slow_linear, clamp(w, self.max_angular))
 
+    def _align_step(self, err, start, deadline):
+        """Turn by the column error on odometry, then stand still until a sharp frame matches.
+
+        Returns False if the robot did not turn (stuck)."""
+        angle = -math.atan2(err, self.focal_px)
+        speed = max(self.min_angular, min(self.max_angular, self.angular_gain * abs(err)))
+        moved = self._turn(angle, start, deadline, speed)
+        with self._lock:
+            u, b = self._target
+            self._target = (u + moved * self.focal_px, b)  # expected column after the turn
+        self._hold(self.search_settle, start, deadline)
+        since = time.monotonic()
+        while time.monotonic() - since < self.lost_wait:
+            with self._lock:
+                if self._target_t >= since:
+                    break
+            self._tick(deadline, start)
+            self._stop()
+        return abs(moved) >= abs(angle) / 2
+
     def _search(self, start):
-        """Stop-and-go turn until a detection; its own timeout budget."""
+        """Stop-and-go turn until a detection; bounded by search_max, not by timeout."""
         if self.search_max <= 0.0:
             raise Failed('no detection')
         self.get_logger().info(f'no detection: searching up to {self.search_max:.0f} deg '
                                f'in {self.search_step:.0f} deg steps')
-        deadline = time.monotonic() + self.timeout
+        deadline = math.inf
         step = math.radians(self.search_step)
         turned, stucks = 0.0, 0
         while turned < math.radians(self.search_max) - 0.01:
-            moved = self._turn(step, start, deadline)
+            moved = self._turn(step, start, deadline, self.search_angular)
             turned += abs(moved)
             if abs(moved) < step / 2:
                 stucks += 1
@@ -313,6 +343,7 @@ class FinalApproach(Node):
                 self._back_off(start, deadline)
             self._hold(self.search_settle, start, deadline)
             since = time.monotonic()
+            msgs = self._msgs
             while time.monotonic() - since < self.search_dwell:
                 self._tick(deadline, start)
                 self._stop()
@@ -320,15 +351,17 @@ class FinalApproach(Node):
                 if target is not None:
                     self.get_logger().info(f'search: found after {math.degrees(turned):.0f} deg')
                     return target
+            self.get_logger().info(f'search: {math.degrees(turned):.0f} deg, nothing in '
+                                   f'{self._msgs - msgs} detection messages')
         raise Failed(f'no detection after a {math.degrees(turned):.0f} deg search')
 
-    def _turn(self, angle, start, deadline):
+    def _turn(self, angle, start, deadline, speed):
         """Turn in place by angle on odometry yaw; time-limited, returns the angle turned."""
         pose = self._pose()
         if pose is None:
             raise Failed('TF lost')
         prev, turned = pose[2], 0.0
-        end = time.monotonic() + abs(angle) / self.search_angular + self.stuck_time
+        end = time.monotonic() + abs(angle) / speed + self.stuck_time
         while abs(turned) < abs(angle) and time.monotonic() < end:
             self._tick(deadline, start)
             pose = self._pose()
@@ -336,7 +369,7 @@ class FinalApproach(Node):
                 raise Failed('TF lost')
             turned += math.atan2(math.sin(pose[2] - prev), math.cos(pose[2] - prev))
             prev = pose[2]
-            self._publish(0.0, math.copysign(self.search_angular, angle))
+            self._publish(0.0, math.copysign(speed, angle))
         self._stop()
         return turned
 
