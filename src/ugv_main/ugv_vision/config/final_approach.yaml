@@ -4,9 +4,9 @@ final_approach:
     # (image edge 720), so the cube leaves the image before the jaws -> blind segment.
     u_target: 640.0          # px, jaw centre line column (1280x720 image)
     u_target_slope: 0.0      # px per bottom row, for an off-centre camera
-    v_stop: 680.0            # px, bbox bottom row where the blind segment starts; ~0.3 s camera latency
-                             # lets the robot run ~30 rows further, keep it inside the image (720)
-    blind_distance: 0.32     # m from the pose of the first v_stop frame; MEASURE (0.26 at bottom 716, ~6 px/cm)
+    v_stop: 665.0            # px, bbox bottom row where the blind segment starts; camera latency x slow_linear
+                             # lets the robot run ~30-45 rows further, keep it inside the image (720)
+    blind_distance: 0.345    # m from the pose of the first v_stop frame; MEASURE (0.32 was good at v_stop 680, ~6 px/cm)
     # Control
     align_tolerance: 30.0    # px, ~1.6 deg; keep above the overshoot at min_angular
     realign_threshold: 60.0  # px
@@ -15,9 +15,10 @@ final_approach:
     min_angular: 0.15        # rad/s, in-place floor: smaller turns do not break loose (driver FF ~40 duty)
     focal_px: 1150.0         # px per rad of robot turn (bag 2026-11-30: ~1240 at 0.5 m; fx 917, camera ahead of the turn centre)
     turn_lead: 2.0           # deg, ALIGN turn stops this early: odometry lag ~1.5 deg + coasting ~1 deg
-    max_linear: 0.12
-    slow_linear: 0.08
-    slow_rows: 80.0          # px above v_stop
+    # Farm litter: 0.08 m/s does not move the robot (test room floor: max 0.12, slow 0.08 was fine)
+    max_linear: 0.20
+    slow_linear: 0.15        # also the blind segment speed
+    slow_rows: 100.0         # px above v_stop
     heading_gain: 1.0        # blind segment
     heading_deadband: 3.0    # deg, blind segment: straight (driver holds zero yaw rate) below this
     # Safety
@@ -25,14 +26,15 @@ final_approach:
     lost_timeout: 1.0
     lost_wait: 2.0
     timeout: 60.0
-    max_distance: 2.5
+    max_distance: 2.5        # m from the pose where the target was locked
     # Stuck: no visual progress (ALIGN column error shrinking / APPROACH bbox bottom
     # growing by stuck_progress px) for stuck_time -> back off, retry; raise stuck_time
     # if it triggers falsely far away (slow bottom-row growth).
     stuck_time: 4.0          # s, above the driver stall detection (2 s)
     stuck_progress: 5.0      # px
     stuck_retries: 2
-    stuck_backoff: 0.15      # m
+    stuck_backoff: 0.25      # m
+    backoff_linear: 0.25     # m/s, firm enough to pull out of litter
     # Search when nothing is seen at the start: stop-and-go turn, still camera for a sharp frame.
     # It has its own timeout budget; the approach gets a fresh one after the target is found.
     search_max: 360.0        # deg, 0 = no search (fail at once)

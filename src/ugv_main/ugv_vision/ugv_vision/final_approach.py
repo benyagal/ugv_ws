@@ -88,6 +88,7 @@ class FinalApproach(Node):
         self.stuck_progress = p('stuck_progress', 5.0).value
         self.stuck_retries = p('stuck_retries', 2).value
         self.stuck_backoff = p('stuck_backoff', 0.15).value
+        self.backoff_linear = p('backoff_linear', 0.15).value
         self.search_max = p('search_max', 360.0).value
         self.search_step = p('search_step', 30.0).value
         self.search_angular = p('search_angular', 0.2).value
@@ -228,6 +229,8 @@ class FinalApproach(Node):
                 deadline = time.monotonic() + self.timeout
         self._first_err = target[0] - self._u_target(target[1])
         self.get_logger().info(f'target locked: column {target[0]:.0f}, bottom {target[1]:.0f}')
+        # in-place turns drift the skid-steer odometry (~1 cm per align step): max_distance from here
+        start = self._pose() or start
 
         aligning = True
         flips, last_err = 0, None  # ALIGN overshoots
@@ -413,7 +416,7 @@ class FinalApproach(Node):
         if here is None:
             raise Failed('TF lost')
         x0, y0, yaw0 = here
-        end = time.monotonic() + self.stuck_backoff / max(self.slow_linear, 0.02) + 2.0
+        end = time.monotonic() + self.stuck_backoff / max(self.backoff_linear, 0.02) + 2.0
         while time.monotonic() < end:
             self._tick(deadline, start)
             pose = self._pose()
@@ -421,7 +424,7 @@ class FinalApproach(Node):
                 raise Failed('TF lost')
             if (pose[0] - x0) * math.cos(yaw0) + (pose[1] - y0) * math.sin(yaw0) <= -self.stuck_backoff:
                 break
-            self._publish(-self.slow_linear, 0.0)
+            self._publish(-self.backoff_linear, 0.0)
         self._stop()
         self._hold(0.5, start, deadline)
 
