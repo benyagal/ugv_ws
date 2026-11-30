@@ -245,6 +245,13 @@ class FinalApproach(Node):
             if age > self.lost_timeout:
                 self._stop()
                 mode = None
+                if cross is not None and self.blind_distance > 0.0:
+                    # coasted past v_stop: the target left the image at the bottom edge
+                    self.get_logger().warn(f'target lost after v_stop (last bottom {bottom:.0f}, '
+                                           f'column error {u - self._u_target(bottom):.0f} px): '
+                                           f'blind from the v_stop frame')
+                    self._blind(start, deadline, cross)
+                    return
                 if lost_stamp is None:
                     lost_stamp = self._now()
                 # stopped and sharp again: take the largest bbox if the old one is not matched
