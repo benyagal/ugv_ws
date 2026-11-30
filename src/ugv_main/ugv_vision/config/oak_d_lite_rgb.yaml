@@ -1,0 +1,8 @@
+# RGB only (no stereo depth): final approach / detector. RGBD (oak_d_lite.yaml) gave ~7 fps, ~0.3 s delay.
+/oak:
+  ros__parameters:
+    camera:
+      i_enable_imu: false
+      i_enable_ir: false
+      i_nn_type: none
+      i_pipeline_type: RGB
