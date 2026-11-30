@@ -45,6 +45,7 @@ setup(
             'fake_chickens = ugv_tools.fake_chickens:main',
             'fake_dead_chickens = ugv_tools.fake_dead_chickens:main',
             'gripper_server = ugv_tools.gripper_server:main',
+            'dock_measure = ugv_tools.dock_measure:main',
         ],
     },
 )
