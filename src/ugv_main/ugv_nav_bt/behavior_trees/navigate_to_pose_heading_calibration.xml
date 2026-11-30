@@ -4,6 +4,7 @@
   uwb_heading_estimator it pauses path following, drives straight ahead
   (DriveOnHeading stops itself if the local costmap shows an obstacle), and
   then resumes. Used only when nav_uwb.launch.py uwb_heading_correction:=true.
+  WallEscape as in navigate_to_pose_wall_escape.xml.
 -->
 <root main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
@@ -30,15 +31,18 @@
       </PipelineSequence>
       <ReactiveFallback name="RecoveryFallback">
         <GoalUpdated/>
-        <RoundRobin name="RecoveryActions">
-          <Sequence name="ClearingActions">
-            <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
-            <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
-          </Sequence>
-          <Spin spin_dist="1.57"/>
-          <Wait wait_duration="5"/>
-          <BackUp backup_dist="0.30" backup_speed="0.15"/>
-        </RoundRobin>
+        <Fallback name="WallEscapeOrRecoveries">
+          <WallEscape goal="{goal}"/>
+          <RoundRobin name="RecoveryActions">
+            <Sequence name="ClearingActions">
+              <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
+              <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
+            </Sequence>
+            <Spin spin_dist="1.57"/>
+            <Wait wait_duration="5"/>
+            <BackUp backup_dist="0.30" backup_speed="0.15"/>
+          </RoundRobin>
+        </Fallback>
       </ReactiveFallback>
     </RecoveryNode>
   </BehaviorTree>

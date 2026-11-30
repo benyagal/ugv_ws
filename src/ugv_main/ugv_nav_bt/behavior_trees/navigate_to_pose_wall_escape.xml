@@ -1,0 +1,40 @@
+<!--
+  Stock Nav2 Humble navigate_to_pose_w_replanning_and_recovery.xml (BackUp at
+  0.15 m/s like the heading-calibration tree), plus WallEscape in front of the
+  recoveries: when a UWB jump puts the robot inside or next to a wall, it drives
+  out to free space instead of burning the retries on Spin/BackUp, which refuse
+  to move there. Away from walls it fails at once and the stock recoveries run.
+-->
+<root main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <RecoveryNode number_of_retries="6" name="NavigateRecovery">
+      <PipelineSequence name="NavigateWithReplanning">
+        <RateController hz="1.0">
+          <RecoveryNode number_of_retries="1" name="ComputePathToPose">
+            <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+            <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap"/>
+          </RecoveryNode>
+        </RateController>
+        <RecoveryNode number_of_retries="1" name="FollowPath">
+          <FollowPath path="{path}" controller_id="FollowPath"/>
+          <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
+        </RecoveryNode>
+      </PipelineSequence>
+      <ReactiveFallback name="RecoveryFallback">
+        <GoalUpdated/>
+        <Fallback name="WallEscapeOrRecoveries">
+          <WallEscape goal="{goal}"/>
+          <RoundRobin name="RecoveryActions">
+            <Sequence name="ClearingActions">
+              <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
+              <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
+            </Sequence>
+            <Spin spin_dist="1.57"/>
+            <Wait wait_duration="5"/>
+            <BackUp backup_dist="0.30" backup_speed="0.15"/>
+          </RoundRobin>
+        </Fallback>
+      </ReactiveFallback>
+    </RecoveryNode>
+  </BehaviorTree>
+</root>

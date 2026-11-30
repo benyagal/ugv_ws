@@ -13,19 +13,21 @@ def launch_navigation(context):
     nav2_bringup_dir = get_package_share_directory('nav2_bringup')
     params_file = LaunchConfiguration('params_file').perform(context)
 
-    if LaunchConfiguration('uwb_heading_correction').perform(context).lower() == 'true':
-        with open(params_file) as f:
-            params = yaml.safe_load(f)
-        bt_params = params['bt_navigator']['ros__parameters']
-        bt_params['default_nav_to_pose_bt_xml'] = os.path.join(
-            get_package_share_directory('ugv_nav_bt'), 'behavior_trees',
-            'navigate_to_pose_heading_calibration.xml')
-        bt_params['plugin_lib_names'] = (
-            bt_params['plugin_lib_names'] + ['ugv_heading_calibration_bt_node'])
-        with tempfile.NamedTemporaryFile(
-                'w', prefix='uwb_teb_heading_', suffix='.yaml', delete=False) as f:
-            yaml.safe_dump(params, f)
-            params_file = f.name
+    heading = LaunchConfiguration('uwb_heading_correction').perform(context).lower() == 'true'
+    with open(params_file) as f:
+        params = yaml.safe_load(f)
+    bt_params = params['bt_navigator']['ros__parameters']
+    bt_xml = ('navigate_to_pose_heading_calibration.xml' if heading
+              else 'navigate_to_pose_wall_escape.xml')
+    bt_params['default_nav_to_pose_bt_xml'] = os.path.join(
+        get_package_share_directory('ugv_nav_bt'), 'behavior_trees', bt_xml)
+    bt_params['plugin_lib_names'] = bt_params['plugin_lib_names'] + ['ugv_wall_escape_bt_node']
+    if heading:
+        bt_params['plugin_lib_names'].append('ugv_heading_calibration_bt_node')
+    with tempfile.NamedTemporaryFile(
+            'w', prefix='uwb_teb_', suffix='.yaml', delete=False) as f:
+        yaml.safe_dump(params, f)
+        params_file = f.name
 
     # Stock Nav2 navigation servers (controller_server/smoother_server/
     # planner_server/behavior_server/bt_navigator/waypoint_follower/

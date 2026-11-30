@@ -3,7 +3,7 @@
 <package format="3">
   <name>ugv_nav_bt</name>
   <version>0.0.0</version>
-  <description>Nav2 behavior tree plugins and trees for the UGV (UWB heading calibration).</description>
+  <description>Nav2 behavior tree plugins and trees for the UGV (UWB heading calibration, wall escape).</description>
   <maintainer email="dudu@todo.todo">dudu</maintainer>
   <license>TODO: License declaration</license>
 
@@ -12,6 +12,11 @@
   <depend>rclcpp</depend>
   <depend>std_msgs</depend>
   <depend>behaviortree_cpp_v3</depend>
+  <depend>geometry_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>tf2</depend>
+  <depend>tf2_ros</depend>
+  <depend>tf2_geometry_msgs</depend>
   <exec_depend>nav2_behavior_tree</exec_depend>
 
   <export>
