@@ -1,10 +1,11 @@
 final_approach:
   ros__parameters:
-    # Geometry, from the tape measurements (plan 1.6-1.8). Placeholders until measured.
+    # Geometry. AprilTag cube 2026-11-30: 26 cm before the pickup point column 673, bottom 716
+    # (image edge 720), so the cube leaves the image before the jaws -> blind segment.
     u_target: 640.0          # px, jaw centre line column (1280x720 image)
     u_target_slope: 0.0      # px per bottom row, for an off-centre camera
-    v_stop: 680.0            # px, bbox bottom row with the carcass between the jaws
-    blind_distance: 0.0      # m after v_stop on odometry; 0 = carcass visible to the end
+    v_stop: 700.0            # px, bbox bottom row where the blind segment starts (margin to the edge)
+    blind_distance: 0.26     # m after v_stop on odometry; measure the gap from the v_stop point
     # Control
     align_tolerance: 30.0    # px, ~1.6 deg; keep above the overshoot at min_angular
     realign_threshold: 60.0  # px
