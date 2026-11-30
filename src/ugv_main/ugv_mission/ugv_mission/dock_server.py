@@ -9,8 +9,15 @@
             Seen while driving -> stop and confirm standing still. Reached
             dock_distance + max_overshoot or stuck -> stop and check anyway
             (the charger may switch on with a delay). Not charging -> back off
-            retreat_distance and retry at retry_speed (attempts in total).
+            retreat_distance and retry at retry_speed (attempts in total), each
+            retry ending retry_push past the previous stop (wheel slip on the
+            charger makes odometry run ahead).
   'undock'  Reverse undock_distance straight off the charger.
+
+Seated on the charger (charging confirmed, or before undocking) the EKF pose is
+reset through /initialpose: yaw = predock_pose yaw, position = dock_distance past
+predock_pose. The gyro only tracks relative heading, so this replaces the manual
+RViz "2D Pose Estimate". Empty predock_pose = no reset.
 
 The V-shaped guide on the charger removes the remaining lateral / heading
 error, so the heading is only held before the slow zone.
@@ -28,7 +35,8 @@ from rclpy.executors import MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.time import Time
 
-from geometry_msgs.msg import Twist
+from geometry_msgs.msg import PoseWithCovarianceStamped, Twist
+from rcl_interfaces.msg import ParameterDescriptor
 from std_msgs.msg import Float32
 from tf2_ros import Buffer, TransformException, TransformListener
 
@@ -63,10 +71,17 @@ class DockServer(Node):
         self.confirm_time = p('confirm_time', 15.0).value
         self.stuck_time = p('stuck_time', 3.0).value
         self.retreat_distance = p('retreat_distance', 0.5).value
+        self.retry_push = p('retry_push', 0.2).value
         self.attempts = p('attempts', 3).value
         self.undock_distance = p('undock_distance', 1.0).value
         self.undock_speed = p('undock_speed', 0.15).value
         self.timeout = p('timeout', 150.0).value
+        self.global_frame = p('global_frame', 'map').value
+        predock = p('predock_pose', [], ParameterDescriptor(dynamic_typing=True)).value
+        if predock and len(predock) != 3:
+            raise ValueError(f'predock_pose must be [x, y, yaw_deg], got {list(predock)}')
+        self.predock_pose = ((float(predock[0]), float(predock[1]), math.radians(float(predock[2])))
+                             if predock else None)
 
         self._volts = deque(maxlen=2000)
         self._vlock = threading.Lock()
@@ -77,13 +92,15 @@ class DockServer(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.cmd_pub = self.create_publisher(Twist, 'cmd_vel', 10)
+        self.pose_pub = self.create_publisher(PoseWithCovarianceStamped, '/initialpose', 10)
         self.create_subscription(Float32, 'voltage', self._on_voltage, 50)
         ActionServer(self, Behavior, '/dock', execute_callback=self._execute,
                      goal_callback=self._on_goal, cancel_callback=lambda _: CancelResponse.ACCEPT,
                      callback_group=ReentrantCallbackGroup())
         self.get_logger().info(
             f'Dock server ready (dock_distance {self.dock_distance} m, '
-            f'{self.fast_speed}/{self.slow_speed} m/s, charge_rise {self.charge_rise} V)')
+            f'{self.fast_speed}/{self.slow_speed} m/s, charge_rise {self.charge_rise} V, '
+            f'predock_pose {predock or "not set, no pose reset"})')
 
     # ------------------------------------------------------------------ inputs
 
@@ -152,21 +169,26 @@ class DockServer(Node):
         self.get_logger().info(f'dock: resting voltage {base:.2f} V, charging above '
                                f'{base + self.charge_rise:.2f} V')
         deadline = time.monotonic() + self.timeout
+        limit = self.dock_distance + self.max_overshoot
         for attempt in range(1, self.attempts + 1):
-            reason = self._drive_in(start, base, deadline, retry=attempt > 1)
+            reason = self._drive_in(start, base, deadline, limit, retry=attempt > 1)
             if reason == 'timeout':
                 break
             if self._confirm(base):
                 self.get_logger().info(f'dock: charging (attempt {attempt}, {reason})')
+                self._reset_pose_on_charger()
                 return True
+            along, _ = self._progress(start)
+            if along is not None:
+                limit = max(limit, along + self.retry_push)
             self.get_logger().warn(f'dock: attempt {attempt} ended ({reason}), not charging')
             if attempt < self.attempts and not self._back_off(start, deadline):
                 break
         self.get_logger().error('dock: failed')
         return False
 
-    def _drive_in(self, start, base, deadline, retry=False):
-        """Forward until charging / end of travel / stuck / timeout."""
+    def _drive_in(self, start, base, deadline, limit, retry=False):
+        """Forward until charging / end of travel (along >= limit) / stuck / timeout."""
         fast = self.retry_speed if retry else self.fast_speed
         slow_v = self.retry_speed if retry else self.slow_speed
         rise_since = None
@@ -178,7 +200,7 @@ class DockServer(Node):
             along, yaw_err = self._progress(start)
             if along is None:
                 continue
-            if along >= self.dock_distance + self.max_overshoot:
+            if along >= limit:
                 return 'end of travel'
             v = self._median_voltage(0.3)
             if v is not None and v >= base + self.charge_rise:
@@ -225,6 +247,8 @@ class DockServer(Node):
     # --------------------------------------------------------------- undocking
 
     def _undock(self):
+        if self._reset_pose_on_charger():
+            self._hold_still(0.5)  # EKF reset reaching TF before the start pose is taken
         start = self._pose()
         if start is None:
             self.get_logger().error(f'undock: no TF {self.odom_frame} -> {self.base_frame}')
@@ -255,6 +279,27 @@ class DockServer(Node):
             self._publish(-speed, 0.0)
 
     # ----------------------------------------------------------------- helpers
+
+    def _reset_pose_on_charger(self):
+        """Docked pose from predock_pose to both EKFs via initialpose_bridge."""
+        if self.predock_pose is None:
+            return False
+        x, y, yaw = self.predock_pose
+        msg = PoseWithCovarianceStamped()
+        msg.header.frame_id = self.global_frame
+        msg.header.stamp = self.get_clock().now().to_msg()
+        pose = msg.pose.pose
+        pose.position.x = x + self.dock_distance * math.cos(yaw)
+        pose.position.y = y + self.dock_distance * math.sin(yaw)
+        pose.orientation.z = math.sin(yaw / 2.0)
+        pose.orientation.w = math.cos(yaw / 2.0)
+        msg.pose.covariance[0] = msg.pose.covariance[7] = 0.05 ** 2
+        msg.pose.covariance[35] = math.radians(2.0) ** 2
+        self.pose_pub.publish(msg)
+        self.get_logger().info(
+            f'On the charger: pose reset to ({pose.position.x:.2f}, {pose.position.y:.2f}, '
+            f'{math.degrees(yaw):.1f} deg)')
+        return True
 
     def _tick(self, deadline):
         """One control period; raises Canceled, returns None on timeout."""

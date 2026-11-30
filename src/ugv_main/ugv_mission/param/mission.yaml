@@ -1,4 +1,14 @@
 # Mission planner parameters (ros2 launch ugv_mission mission.launch.py)
+
+# Shared by mission_planner and dock_server. New dock site: re-measure predock_pose
+# (undock from the charger + tf2_echo map base_footprint) and update the dock_layer
+# pose in ugv_nav/param/uwb_teb.yaml.
+/**:
+  ros__parameters:
+    # [x, y, yaw_deg] in map, dock_server.dock_distance in front of the charger contacts,
+    # facing the charger. dock_server resets the EKF heading to this yaw on the charger.
+    predock_pose: [0.464, -0.964, -174.1]  # measured 2026-11-06
+
 mission_planner:
   ros__parameters:
     global_frame: map
@@ -17,9 +27,7 @@ mission_planner:
     storage_capacity: 3       # pickups before the storage is emptied (PUSHPULL)
 
     # [x, y, yaw_deg] in the map frame. Not set = unused (see mission_planner.py).
-    # predock_pose: dock_server.dock_distance in front of the charger contacts, facing the charger.
     # unload_pose: [0.0, 0.0, 0.0]
-    predock_pose: [0.464, -0.964, -174.1]  # measured 2026-11-06: undock from the charger + tf2_echo map base_footprint
 
     dock_action: /dock        # "" = stop at predock_pose without docking
     dock_timeout: 180.0       # s, per dock / undock call
@@ -40,11 +48,12 @@ dock_server:
     heading_gain: 1.0         # rad/s per rad, heading hold before the slow zone only
     max_heading_rate: 0.3     # rad/s
     baseline_time: 2.0        # s, standing still before the drive, resting voltage
-    charge_rise: 0.2          # V above the resting voltage = charging; standing vs standing, noise ~0.1 V (2026-11-13)
+    charge_rise: 0.15         # V above the resting voltage = charging; 0.1 V steps, so >= 0.2 V (0.2 fails on float32)
     charge_hold: 0.5          # s, rise must last this long
     confirm_time: 15.0        # s, max standing wait after stopping; the charger switches on with a delay after contact
     stuck_time: 3.0           # s without 2 cm progress = stuck
     retreat_distance: 0.5     # m, back-off before a retry
+    retry_push: 0.2           # m, a retry ends this far past the previous stop (wheel slip on the charger)
     attempts: 3
     undock_distance: 1.0      # m, straight back off the charger
     undock_speed: 0.15        # m/s

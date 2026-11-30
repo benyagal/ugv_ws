@@ -59,8 +59,8 @@ class FinalApproach(Node):
         self.realign_threshold = p('realign_threshold', 60.0).value
         self.angular_gain = p('angular_gain', 0.002).value
         self.max_angular = p('max_angular', 0.2).value
-        self.max_linear = p('max_linear', 0.08).value
-        self.slow_linear = p('slow_linear', 0.04).value
+        self.max_linear = p('max_linear', 0.15).value
+        self.slow_linear = p('slow_linear', 0.12).value
         self.slow_rows = p('slow_rows', 80.0).value
         self.heading_gain = p('heading_gain', 1.0).value
         self.max_jump = p('max_jump', 150.0).value
