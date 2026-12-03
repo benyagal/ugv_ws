@@ -255,8 +255,10 @@ class DockServer(Node):
             return False
         ok = self._reverse(start, -self.undock_distance, self.undock_speed,
                            time.monotonic() + self.timeout)
-        log = self.get_logger().info if ok else self.get_logger().error
-        log(f"undock: {'done' if ok else 'failed'}")
+        if ok:
+            self.get_logger().info('undock: done')
+        else:
+            self.get_logger().error('undock: failed')
         return ok
 
     def _reverse(self, start, target_along, speed, deadline):

@@ -6,19 +6,26 @@ visits them nearest-first with Nav2, picks them up with the gripper server,
 empties the storage at a fixed unload pose when full, and drives to the
 pre-dock pose when the list is empty or the battery is low.
 
-States: IDLE, PAUSED, GOTO_APPROACH, FINAL_APPROACH, PICKUP, GOTO_UNLOAD,
+States: IDLE, PAUSED, GOTO_APPROACH, FINAL_APPROACH, PICKUP, VERIFY, GOTO_UNLOAD,
 UNLOAD, GOTO_DOCK, DOCKING, UNDOCKING.
 
+Pickup check (verify_pickup): after the gripper cycle /final_approach 'verify' reverses
+and looks; if the target is still visible, final approach + pickup again, at most
+pickup_attempts times in total.
+
 Placeholders (until implemented):
-  - FINAL_APPROACH: no visual servo yet (/final_approach, plan 6.4), skipped.
   - Charging: after /dock the mission ends (IDLE). The next start undocks
     first if there are chickens left; no waiting for a full battery yet.
+    Each start re-checks whether the robot is on the charger: /charging true,
+    or within docked_radius of the charger pose (dock_distance past predock_pose).
 
 Interfaces:
   sub  /dead_chicken/detections  geometry_msgs/PoseArray (map)
   sub  /global_costmap/costmap   nav_msgs/OccupancyGrid (approach pose check)
   sub  /voltage                  std_msgs/Float32
+  sub  /charging                 std_msgs/Bool (ugv_driver, latched)
   act  navigate_to_pose          nav2_msgs/NavigateToPose
+  act  /final_approach           ugv_interface/Behavior (approach / verify, ugv_vision final_approach.py)
   act  /gripper                  ugv_interface/Behavior (pickup / empty)
   act  /dock                     ugv_interface/Behavior (dock / undock, dock_server.py)
   srv  /mission/start|pause|stop|reset  std_srvs/Trigger
@@ -46,7 +53,7 @@ from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseArray
 from nav2_msgs.action import NavigateToPose
 from nav_msgs.msg import OccupancyGrid
-from std_msgs.msg import Float32, String
+from std_msgs.msg import Bool, Float32, String
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 
@@ -81,8 +88,12 @@ class MissionPlanner(Node):
         detections_topic = p('detections_topic', '/dead_chicken/detections').value
         costmap_topic = p('costmap_topic', '/global_costmap/costmap').value
         gripper_action = p('gripper_action', '/gripper').value
+        final_approach_action = p('final_approach_action', '/final_approach').value
+        self.final_approach_timeout = p('final_approach_timeout', 150.0).value
+        self.verify_pickup = p('verify_pickup', True).value
+        self.pickup_attempts = max(1, p('pickup_attempts', 3).value)
         self.dedupe_radius = p('dedupe_radius', 0.5).value
-        self.approach_distance = p('approach_distance', 1.0).value
+        self.approach_distance = p('approach_distance', 1.5).value
         self.approach_clearance = p('approach_clearance', 0.2).value
         self.nav_attempts = p('nav_attempts', 2).value
         self.chicken_timeout = p('chicken_timeout', 300.0).value
@@ -91,6 +102,8 @@ class MissionPlanner(Node):
         self.dock_voltage = p('dock_voltage', 0.0).value
         dock_action = p('dock_action', '/dock').value
         self.dock_timeout = p('dock_timeout', 240.0).value
+        self.dock_distance = p('dock_distance', 1.0).value
+        self.docked_radius = p('docked_radius', 0.4).value
         any_type = ParameterDescriptor(dynamic_typing=True)
         self.unload_pose = self._pose_param(p('unload_pose', [], any_type).value, 'unload_pose')
         self.predock_pose = self._pose_param(p('predock_pose', [], any_type).value, 'predock_pose')
@@ -107,6 +120,7 @@ class MissionPlanner(Node):
         self._low_since = None
         self._costmap = None
         self._docked = False
+        self._charging = False
         self._shutdown = False
 
         self.tf_buffer = Buffer()
@@ -115,6 +129,8 @@ class MissionPlanner(Node):
         cb = ReentrantCallbackGroup()
         self._nav = ActionClient(self, NavigateToPose, 'navigate_to_pose', callback_group=cb)
         self._gripper = ActionClient(self, Behavior, gripper_action, callback_group=cb)
+        self._final_approach = (ActionClient(self, Behavior, final_approach_action, callback_group=cb)
+                                if final_approach_action else None)
         self._dock = (ActionClient(self, Behavior, dock_action, callback_group=cb)
                       if dock_action else None)
 
@@ -123,6 +139,7 @@ class MissionPlanner(Node):
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                              reliability=ReliabilityPolicy.RELIABLE)
         self.create_subscription(OccupancyGrid, costmap_topic, self._on_costmap, latched)
+        self.create_subscription(Bool, 'charging', self._on_charging, latched)
 
         self.status_pub = self.create_publisher(String, '/mission/status', 10)
         self.create_timer(1.0, self._publish_status)
@@ -134,6 +151,7 @@ class MissionPlanner(Node):
         self._worker.start()
         self.get_logger().info(
             f"Mission planner ready (capacity {self.storage_capacity}, "
+            f"approach {self.approach_distance} m, final approach {final_approach_action or 'disabled'}, "
             f"unload_pose {self.unload_pose}, predock_pose {self.predock_pose}, "
             f"dock_voltage {self.dock_voltage or 'disabled'})")
 
@@ -174,6 +192,23 @@ class MissionPlanner(Node):
     def _on_costmap(self, msg):
         self._costmap = msg
 
+    def _on_charging(self, msg):
+        self._charging = msg.data
+
+    def _on_charger(self):
+        """True if the robot stands on the charger (then the next start undocks first)."""
+        if self._dock is None:
+            return False
+        if self._charging:
+            return True
+        robot = self._robot_xy()
+        if self.predock_pose is None or robot is None:
+            return False
+        x, y, yaw = self.predock_pose
+        cx = x + self.dock_distance * math.cos(yaw)
+        cy = y + self.dock_distance * math.sin(yaw)
+        return math.hypot(robot[0] - cx, robot[1] - cy) <= self.docked_radius
+
     # ---------------------------------------------------------------- services
 
     def _on_start(self, request, response):
@@ -181,9 +216,11 @@ class MissionPlanner(Node):
             response.success, response.message = False, 'already running'
         else:
             self._last_error = ''
+            # Re-checked every start: the robot may have been put on / driven off the charger.
+            self._docked = self._on_charger()
             self._mode = RUNNING
             response.success, response.message = True, 'started'
-            self.get_logger().info('Mission started')
+            self.get_logger().info(f"Mission started{' (on the charger)' if self._docked else ''}")
         return response
 
     def _on_pause(self, request, response):
@@ -298,15 +335,37 @@ class MissionPlanner(Node):
             if not self._approach(c, deadline):
                 return
 
-            self._state = 'FINAL_APPROACH'
-            self.get_logger().info('FINAL_APPROACH: placeholder (no visual servo yet), skipped')
+            for attempt in range(1, self.pickup_attempts + 1):
+                if self._final_approach is not None:
+                    self._state = 'FINAL_APPROACH'
+                    res = self._run_action(self._final_approach, Behavior.Goal(command='approach'),
+                                           self.final_approach_timeout, cancel_on_pause=True)
+                    if res != 'ok':
+                        self._finish(c, FAILED, f'final approach {res}')
+                        return
 
-            self._state = 'PICKUP'
-            res = self._run_action(self._gripper, Behavior.Goal(command='pickup'),
-                                   self.gripper_timeout, cancel_on_pause=False)
-            if res != 'ok':
-                self._finish(c, FAILED, f'pickup {res}')
-                return
+                self._state = 'PICKUP'
+                res = self._run_action(self._gripper, Behavior.Goal(command='pickup'),
+                                       self.gripper_timeout, cancel_on_pause=False)
+                if res != 'ok':
+                    self._finish(c, FAILED, f'pickup {res}')
+                    return
+
+                if self._final_approach is None or not self.verify_pickup:
+                    break
+                self._state = 'VERIFY'
+                res, result = self._send(self._final_approach, Behavior.Goal(command='verify'),
+                                         self.final_approach_timeout, cancel_on_pause=True)
+                if res != 'ok':
+                    self._finish(c, FAILED, f'pickup verify {res}')
+                    return
+                if result.result:
+                    break
+                if attempt == self.pickup_attempts:
+                    self._finish(c, FAILED, f'pickup not confirmed after {attempt} attempts')
+                    return
+                self.get_logger().warn(f"Chicken #{c['id']}: pickup not confirmed (target still "
+                                       f"visible), retry {attempt + 1}/{self.pickup_attempts}")
             self._storage += 1
             self._finish(c, DONE)
         except Exception:
@@ -319,9 +378,13 @@ class MissionPlanner(Node):
     def _finish(self, c, state, error=''):
         c['state'] = state
         c['error'] = error
-        log = self.get_logger().info if state == DONE else self.get_logger().warn
-        log(f"Chicken #{c['id']}: {state}{' (' + error + ')' if error else ''}"
-            f" - storage {self._storage}/{self.storage_capacity}")
+        text = (f"Chicken #{c['id']}: {state}{' (' + error + ')' if error else ''}"
+                f" - storage {self._storage}/{self.storage_capacity}")
+        # rclpy rejects a severity change at the same call site, so two separate calls.
+        if state == DONE:
+            self.get_logger().info(text)
+        else:
+            self.get_logger().warn(text)
 
     def _approach(self, c, deadline):
         robot = self._robot_xy()
@@ -462,16 +525,20 @@ class MissionPlanner(Node):
         """Send a goal and block the worker until it ends.
         Returns 'ok' / 'failed' / 'canceled' / 'timeout' / 'rejected' / 'unavailable',
         raises Aborted on pause/stop."""
+        return self._send(client, goal, timeout, cancel_on_pause)[0]
+
+    def _send(self, client, goal, timeout, cancel_on_pause):
+        """Like _run_action, but returns (status, action result or None)."""
         if timeout <= 0.0:
-            return 'timeout'
+            return 'timeout', None
         if not client.wait_for_server(timeout_sec=2.0):
-            return 'unavailable'
+            return 'unavailable', None
         send_future = client.send_goal_async(goal)
         if not self._wait(send_future, 5.0):
-            return 'unavailable'
+            return 'unavailable', None
         handle = send_future.result()
         if not handle.accepted:
-            return 'rejected'
+            return 'rejected', None
         result_future = handle.get_result_async()
         deadline = time.monotonic() + timeout
         while not result_future.done():
@@ -482,14 +549,14 @@ class MissionPlanner(Node):
             if time.monotonic() > deadline:
                 handle.cancel_goal_async()
                 self._wait(result_future, 5.0)
-                return 'timeout'
+                return 'timeout', None
             time.sleep(0.1)
-        status = result_future.result().status
-        if status == GoalStatus.STATUS_SUCCEEDED:
-            return 'ok'
-        if status == GoalStatus.STATUS_CANCELED:
-            return 'canceled'
-        return 'failed'
+        response = result_future.result()
+        if response.status == GoalStatus.STATUS_SUCCEEDED:
+            return 'ok', response.result
+        if response.status == GoalStatus.STATUS_CANCELED:
+            return 'canceled', response.result
+        return 'failed', response.result
 
 
 def main(args=None):

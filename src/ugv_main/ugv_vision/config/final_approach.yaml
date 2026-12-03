@@ -42,6 +42,10 @@ final_approach:
     search_angular: 0.2      # rad/s, above min_angular
     search_settle: 0.3       # s after a stop before a frame counts (image stamp; coasting, motion blur)
     search_dwell: 1.0        # s looking per step
+    # Pickup check ('verify' command): reverse at backoff_linear, then look search_settle + search_dwell s.
+    verify_distance: 0.8     # m
+    verify_frames: 3         # detection messages with the target = pickup failed
+    verify_min_bottom: 0.0   # px, ignore detections ending above this row (far carcasses); 0 = any
     detections_topic: /dead_chicken/detections_cam
     odom_frame: odom
     robot_base_frame: base_footprint

@@ -22,6 +22,12 @@
             BLIND: no odometry progress for stuck_time -> FAIL.
   DONE / FAIL (reason logged).
 Follows one target: the largest bbox at the start, then the nearest one to it.
+
+/final_approach action, command 'verify' (after a pickup): reverse verify_distance
+  straight at backoff_linear, then stand still search_settle + search_dwell s, counting
+  detection messages (images captured after the start) with a bbox bottom >= verify_min_bottom.
+  Succeeds with result true = pickup confirmed (fewer than verify_frames such messages),
+  false = the target is still visible. Getting stuck only ends the reverse early.
 Publishes straight to cmd_vel: call it only while Nav2 is idle.
 """
 import math
@@ -94,6 +100,9 @@ class FinalApproach(Node):
         self.search_angular = p('search_angular', 0.2).value
         self.search_settle = p('search_settle', 0.5).value
         self.search_dwell = p('search_dwell', 1.0).value
+        self.verify_distance = p('verify_distance', 0.8).value
+        self.verify_frames = p('verify_frames', 3).value
+        self.verify_min_bottom = p('verify_min_bottom', 0.0).value
 
         self._lock = threading.Lock()
         self._dets = []  # latest message: [(u, bottom, area)]
@@ -171,21 +180,27 @@ class FinalApproach(Node):
     # ------------------------------------------------------------------ action
 
     def _on_goal(self, request):
-        if self._busy or request.command.strip().lower() != 'approach':
+        if self._busy or request.command.strip().lower() not in ('approach', 'verify'):
             return GoalResponse.REJECT
         self._busy = True
         return GoalResponse.ACCEPT
 
     def _execute(self, handle):
         self._handle = handle
+        command = handle.request.command.strip().lower()
         t0 = time.monotonic()
         start = self._pose()
         self._first_err = None
         state, reason = 'FAIL', ''
+        result = False
         try:
             if start is None:
                 raise Failed(f'no TF {self.odom_frame} -> {self.base_frame}')
-            self._approach(start, t0)
+            if command == 'verify':
+                result = not self._verify(start, t0)
+            else:
+                self._approach(start, t0)
+                result = True
             state = 'DONE'
         except Canceled:
             state, reason = 'CANCELED', 'canceled'
@@ -201,9 +216,14 @@ class FinalApproach(Node):
         pose = self._pose()
         dist = math.hypot(pose[0] - start[0], pose[1] - start[1]) if pose and start else float('nan')
         first_err = self._first_err
-        summary = (f'final_approach {state}{": " + reason if reason else ""} | start column '
-                   f'error {first_err if first_err is None else round(first_err)} px, '
-                   f'{time.monotonic() - t0:.1f} s, {dist:.2f} m')
+        if command == 'verify':
+            summary = (f'verify {state}{": " + reason if reason else ""}'
+                       f'{" | pickup " + ("confirmed" if result else "NOT confirmed") if state == "DONE" else ""}'
+                       f' | {time.monotonic() - t0:.1f} s, {dist:.2f} m')
+        else:
+            summary = (f'final_approach {state}{": " + reason if reason else ""} | start column '
+                       f'error {first_err if first_err is None else round(first_err)} px, '
+                       f'{time.monotonic() - t0:.1f} s, {dist:.2f} m')
         if state == 'DONE':
             self.get_logger().info(summary)
         else:
@@ -214,7 +234,49 @@ class FinalApproach(Node):
             handle.succeed()
         else:
             handle.abort()
-        return Behavior.Result(result=state == 'DONE')
+        return Behavior.Result(result=result)
+
+    # ------------------------------------------------------------------ verify
+
+    def _verify(self, start, t0):
+        """Reverse verify_distance straight, then stand still; True if the target is still seen."""
+        deadline = t0 + self.timeout
+        since = self._now()
+        seen, last_msg = 0, self._msgs
+
+        def count():
+            nonlocal seen, last_msg
+            with self._lock:
+                if (self._msgs != last_msg and self._dets_stamp >= since
+                        and any(b >= self.verify_min_bottom for _, b, _ in self._dets)):
+                    seen += 1
+                last_msg = self._msgs
+
+        x0, y0, yaw0 = start
+        best, best_t = 0.0, time.monotonic()
+        while True:
+            self._tick(deadline, start)
+            count()
+            pose = self._pose()
+            if pose is None:
+                raise Failed('TF lost')
+            along = (pose[0] - x0) * math.cos(yaw0) + (pose[1] - y0) * math.sin(yaw0)
+            if along <= -self.verify_distance:
+                break
+            if along < best - 0.02:
+                best, best_t = along, time.monotonic()
+            elif time.monotonic() - best_t > self.stuck_time:
+                self.get_logger().warn(f'verify: stuck after {abs(along):.2f} m, checking from here')
+                break
+            self._publish(-self.backoff_linear, 0.0)
+        end = time.monotonic() + self.search_settle + self.search_dwell
+        while time.monotonic() < end:
+            self._tick(deadline, start)
+            self._stop()
+            count()
+        self.get_logger().info(f'verify: target seen in {seen} detection messages '
+                               f'(still there at >= {self.verify_frames})')
+        return seen >= self.verify_frames
 
     # ----------------------------------------------------------------- servo
 
