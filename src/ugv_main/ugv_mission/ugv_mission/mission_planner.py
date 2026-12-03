@@ -30,6 +30,7 @@ Interfaces:
   act  /dock                     ugv_interface/Behavior (dock / undock, dock_server.py)
   srv  /mission/start|pause|stop|reset  std_srvs/Trigger
   pub  /mission/status           std_msgs/String (JSON, 1 Hz)
+  pub  /mission/markers          visualization_msgs/MarkerArray (chickens by state, RViz, 1 Hz)
 
 pause: cancels navigation, a running gripper cycle is finished first.
 stop:  cancels navigation and the gripper cycle.
@@ -56,6 +57,7 @@ from nav_msgs.msg import OccupancyGrid
 from std_msgs.msg import Bool, Float32, String
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
+from visualization_msgs.msg import Marker, MarkerArray
 
 from ugv_interface.action import Behavior
 
@@ -73,6 +75,9 @@ BLOCKED_COST = 99
 
 # Voltage must stay below dock_voltage this long (filters sag under load).
 LOW_VOLTAGE_HOLD = 10.0  # s
+
+MARKER_COLORS = {NEW: (1.0, 0.6, 0.0), ACTIVE: (1.0, 0.0, 0.0), DONE: (0.0, 0.8, 0.0),
+                 FAILED: (0.6, 0.0, 0.8), SKIPPED: (0.5, 0.5, 0.5)}
 
 
 class Aborted(Exception):
@@ -142,6 +147,7 @@ class MissionPlanner(Node):
         self.create_subscription(Bool, 'charging', self._on_charging, latched)
 
         self.status_pub = self.create_publisher(String, '/mission/status', 10)
+        self.marker_pub = self.create_publisher(MarkerArray, '/mission/markers', 10)
         self.create_timer(1.0, self._publish_status)
         for name, handler in (('start', self._on_start), ('pause', self._on_pause),
                               ('stop', self._on_stop), ('reset', self._on_reset)):
@@ -264,6 +270,27 @@ class MissionPlanner(Node):
             'chickens': chickens,
         }
         self.status_pub.publish(String(data=json.dumps(status)))
+        self._publish_markers(chickens)
+
+    def _publish_markers(self, chickens):
+        stamp = self.get_clock().now().to_msg()
+        out = MarkerArray(markers=[Marker(action=Marker.DELETEALL)])
+        for c in chickens:
+            active = c['id'] == self._current
+            r, g, b = MARKER_COLORS[c['state']]
+            dot = Marker(type=Marker.CYLINDER, ns='chickens', id=c['id'])
+            dot.scale.x = dot.scale.y = 0.4 if active else 0.25
+            dot.scale.z = 0.05
+            label = Marker(type=Marker.TEXT_VIEW_FACING, ns='labels', id=c['id'],
+                           text=f"#{c['id']} {c['state']}")
+            label.scale.z = 0.2
+            for m, z in ((dot, 0.025), (label, 0.35)):
+                m.header.frame_id, m.header.stamp = self.global_frame, stamp
+                m.pose.position.x, m.pose.position.y, m.pose.position.z = c['x'], c['y'], z
+                m.pose.orientation.w = 1.0
+                m.color.r, m.color.g, m.color.b, m.color.a = r, g, b, 1.0
+                out.markers.append(m)
+        self.marker_pub.publish(out)
 
     # ------------------------------------------------------------------ worker
 
