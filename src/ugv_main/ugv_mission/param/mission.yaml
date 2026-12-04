@@ -29,12 +29,13 @@ mission_planner:
     pickup_attempts: 3             # final approach + pickup tries while the target stays visible
     gripper_timeout: 60.0     # s, per gripper command (pickup ~17 s, empty ~38 s)
 
-    storage_capacity: 3       # pickups before the storage is emptied (PUSHPULL)
+    storage_capacity: 1       # pickups before the storage is emptied (PUSHPULL); 1 = unload demo
 
     # [x, y, yaw_deg] in the map frame. Not set = unused (see mission_planner.py).
+    # Must be set with storage_capacity 1, otherwise the mission pauses after the first pickup.
     # unload_pose: [0.0, 0.0, 0.0]
 
-    dock_action: /dock        # "" = stop at predock_pose without docking
+    dock_action: ''           # "" = stop at predock_pose without docking (tape dummy dock), real dock: /dock
     dock_timeout: 240.0       # s, per dock / undock call
     docked_radius: 0.4        # m, at /mission/start this close to the charger pose = on the charger (undock first)
 

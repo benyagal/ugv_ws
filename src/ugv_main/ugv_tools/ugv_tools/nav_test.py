@@ -2,6 +2,8 @@
 """Navigacios meresek a jegyzokonyvhoz (N1 statikus, N4 celra allas), CSV-be.
 
 Pontfajl (CSV, # = megjegyzes): id,x,y,yaw_fok  - a bemert pontok map koordinatai.
+A pont promptnal azonosito helyett koordinata is megadhato: x y [irany_fok].
+N1/N3: meresenkent zavar is megadhato (nincs / ember / fal ...), a CSV-ben kulon oszlop.
 
 N1 - a robotot kezzel a pontra allitod (jelolt referenciapont a pont felett), Enter:
     ros2 run ugv_tools nav_test --ros-args -p mode:=static -p points:=<pontok.csv> -p out:=<N1.csv>
@@ -25,10 +27,12 @@ from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.signals import SignalHandlerOptions
 
-FIELDS = ['ido', 'mod', 'pont', 'ismetles', 'ref_x', 'ref_y', 'ref_yaw_fok',
+FIELDS = ['ido', 'mod', 'pont', 'ismetles', 'zavar', 'ref_x', 'ref_y', 'ref_yaw_fok',
+          'ekf_x', 'ekf_y', 'ekf_yaw_fok', 'uwb_x', 'uwb_y',
           'ekf_atlag_hiba_cm', 'ekf_max_hiba_cm', 'ekf_szoras_cm', 'ekf_irany_hiba_fok',
           'uwb_atlag_hiba_cm', 'uwb_max_hiba_cm', 'uwb_szoras_cm', 'uwb_elerhetoseg_pct', 'uwb_max_kieses_s',
-          'start_x', 'start_y', 'eredmeny', 'menetido_s', 'ut_m', 'helyreallitasok',
+          'start_pont', 'start_ref_x', 'start_ref_y', 'start_ref_yaw_fok', 'start_x', 'start_y', 'start_yaw_fok',
+          'eredmeny', 'menetido_s', 'ut_m', 'helyreallitasok',
           'valodi_dx_cm', 'valodi_dy_cm', 'valodi_dyaw_fok', 'megjegyzes']
 
 
@@ -42,6 +46,8 @@ def wrap_deg(a):
 
 def load_points(path):
     pts = {}
+    if not path:
+        return pts
     with open(path) as f:
         for line in f:
             line = line.split('#')[0].strip()
@@ -101,23 +107,50 @@ class NavTest(Node):
         err = [math.hypot(x - ref[0], y - ref[1]) for x, y in zip(xs, ys)]
         sd = math.sqrt(sum((x - mx) ** 2 + (y - my) ** 2 for x, y in zip(xs, ys)) / len(xs))
         ts = [t0] + [s[0] for s in samples] + [t1]
-        bins = {int((s[0] - t0) / 0.5) for s in samples}
+        bins = {int((s[0] - t0) / 0.5) for s in samples if s[0] < t1}
         return {'atlag': math.hypot(mx - ref[0], my - ref[1]) * 100, 'max': max(err) * 100, 'szoras': sd * 100,
                 'elerhetoseg': 100.0 * len(bins) / max(1, math.ceil((t1 - t0) / 0.5)),
                 'max_kieses': max(b - a for a, b in zip(ts, ts[1:])), 'mean': (mx, my)}
 
-    def ask_point(self):
-        pid = input('\nPont azonosito (Enter = kilepes): ').strip()
-        if not pid:
+    def parse_point(self, s):
+        if s in self.points:
+            return (s,) + self.points[s]
+        try:
+            v = [float(t.replace(',', '.')) for t in s.replace(';', ' ').split()]
+        except ValueError:
             return None
-        if pid not in self.points:
-            print(f'Nincs ilyen pont. Ismert: {", ".join(self.points)}')
-            return self.ask_point()
-        x, y, yaw = self.points[pid]
+        if len(v) not in (2, 3):
+            return None
+        return f'{v[0]:.2f}/{v[1]:.2f}', v[0], v[1], v[2] if len(v) == 3 else 0.0
+
+    def ask_point(self, prompt='\nPont (azonosito vagy "x y [irany_fok]", Enter = kilepes): ', ask_yaw=True):
+        while True:
+            s = input(prompt).strip()
+            if not s:
+                return None
+            p = self.parse_point(s)
+            if p:
+                break
+            print(f'Ismeretlen pont. Ismert: {", ".join(self.points)}; vagy koordinata: x y [irany_fok]')
+        pid, x, y, yaw = p
+        if not ask_yaw:
+            return p
         v = input(f'Irany fokban [{yaw:.0f}]: ').strip()
-        return pid, x, y, float(v) if v else yaw
+        return pid, x, y, float(v.replace(',', '.')) if v else yaw
+
+    @staticmethod
+    def mean_yaw_deg(samples):
+        return math.degrees(math.atan2(sum(math.sin(s[3]) for s in samples),
+                                       sum(math.cos(s[3]) for s in samples)))
 
     def write(self, row):
+        if os.path.exists(self.out):
+            with open(self.out) as f:
+                if f.readline().strip() != ','.join(FIELDS):
+                    root, ext = os.path.splitext(self.out)
+                    self.out = f'{root}_uj{ext or ".csv"}'
+                    print(f'A regi CSV fejlece mas, uj fajl: {self.out}')
+                    return self.write(row)
         new = not os.path.exists(self.out)
         with open(self.out, 'a', newline='') as f:
             w = csv.DictWriter(f, fieldnames=FIELDS)
@@ -126,27 +159,29 @@ class NavTest(Node):
             w.writerow({k: (f'{v:.2f}' if isinstance(v, float) else v) for k, v in row.items()})
         print(f'Mentve: {self.out}')
 
-    def base_row(self, pid, x, y, yaw):
-        key = f'{pid}/{yaw:.0f}'
+    def base_row(self, pid, x, y, yaw, zavar=''):
+        key = f'{pid}/{yaw:.0f}/{zavar}'
         self.reps[key] += 1
         return {'ido': datetime.now().isoformat(timespec='seconds'), 'mod': self.mode, 'pont': pid,
-                'ismetles': self.reps[key], 'ref_x': x, 'ref_y': y, 'ref_yaw_fok': yaw}
+                'ismetles': self.reps[key], 'zavar': zavar, 'ref_x': x, 'ref_y': y, 'ref_yaw_fok': yaw}
 
     def run_static(self):
         while (p := self.ask_point()) is not None:
             pid, x, y, yaw = p
-            input(f'Robot a {pid} ponton {yaw:.0f} fokkal? Enter = meres indul ({self.duration:.0f} s)')
+            zavar = input('Zavar (nincs / ember / fal ...) [nincs]: ').strip() or 'nincs'
+            input(f'Robot a {pid} ponton {yaw:.0f} fokkal, zavar: {zavar}? Enter = meres indul ({self.duration:.0f} s)')
             t0, t1 = self.record(self.duration)
             e = self.pos_stats(self.ekf, (x, y), t0, t1)
             u = self.pos_stats(self.uwb, (x, y), t0, t1)
-            row = self.base_row(pid, x, y, yaw)
+            row = self.base_row(pid, x, y, yaw, zavar)
             if e:
-                s = sum(math.sin(v[3]) for v in self.ekf)
-                c = sum(math.cos(v[3]) for v in self.ekf)
-                row.update(ekf_atlag_hiba_cm=e['atlag'], ekf_max_hiba_cm=e['max'], ekf_szoras_cm=e['szoras'],
-                           ekf_irany_hiba_fok=wrap_deg(math.degrees(math.atan2(s, c)) - yaw))
+                yaw_m = self.mean_yaw_deg(self.ekf)
+                row.update(ekf_x=e['mean'][0], ekf_y=e['mean'][1], ekf_yaw_fok=yaw_m,
+                           ekf_atlag_hiba_cm=e['atlag'], ekf_max_hiba_cm=e['max'], ekf_szoras_cm=e['szoras'],
+                           ekf_irany_hiba_fok=wrap_deg(yaw_m - yaw))
             if u:
-                row.update(uwb_atlag_hiba_cm=u['atlag'], uwb_max_hiba_cm=u['max'], uwb_szoras_cm=u['szoras'],
+                row.update(uwb_x=u['mean'][0], uwb_y=u['mean'][1],
+                           uwb_atlag_hiba_cm=u['atlag'], uwb_max_hiba_cm=u['max'], uwb_szoras_cm=u['szoras'],
                            uwb_elerhetoseg_pct=u['elerhetoseg'], uwb_max_kieses_s=u['max_kieses'])
             else:
                 row.update(uwb_elerhetoseg_pct=0.0, uwb_max_kieses_s=self.duration)
@@ -159,21 +194,29 @@ class NavTest(Node):
             raise SystemExit('Nincs navigate_to_pose action szerver (fut a Nav2?)')
         while (p := self.ask_point()) is not None:
             pid, x, y, yaw = p
+            start = self.ask_point('Valodi indulasi hely (azonosito vagy "x y irany_fok", Enter = kihagy): ',
+                                   ask_yaw=False)
             input(f'Enter = indulas a {pid} pontra')
             self.spin_for(0.5)
             row = self.base_row(pid, x, y, yaw)
+            if start:
+                row.update(start_pont=start[0], start_ref_x=start[1], start_ref_y=start[2],
+                           start_ref_yaw_fok=start[3])
             if self.last_ekf:
-                row.update(start_x=self.last_ekf[0], start_y=self.last_ekf[1])
+                row.update(start_x=self.last_ekf[0], start_y=self.last_ekf[1],
+                           start_yaw_fok=math.degrees(self.last_ekf[2]))
             row.update(self.navigate(x, y, math.radians(yaw)))
             print(f'{row["eredmeny"]}, {row["menetido_s"]:.1f} s; allas {self.settle:.0f} s, majd 3 s meres')
             self.spin_for(self.settle)
             t0, t1 = self.record(3.0)
             e = self.pos_stats(self.ekf, (x, y), t0, t1)
+            u = self.pos_stats(self.uwb, (x, y), t0, t1)
             if e:
-                s = sum(math.sin(v[3]) for v in self.ekf)
-                c = sum(math.cos(v[3]) for v in self.ekf)
-                row.update(ekf_atlag_hiba_cm=e['atlag'], ekf_irany_hiba_fok=wrap_deg(
-                    math.degrees(math.atan2(s, c)) - yaw))
+                yaw_m = self.mean_yaw_deg(self.ekf)
+                row.update(ekf_x=e['mean'][0], ekf_y=e['mean'][1], ekf_yaw_fok=yaw_m,
+                           ekf_atlag_hiba_cm=e['atlag'], ekf_irany_hiba_fok=wrap_deg(yaw_m - yaw))
+            if u:
+                row.update(uwb_x=u['mean'][0], uwb_y=u['mean'][1], uwb_atlag_hiba_cm=u['atlag'])
             self.show(row)
             v = input('Valodi elteres a celjeltol, map tengelyek: dx_cm dy_cm dyaw_fok (Enter = kihagy): ').split()
             if len(v) == 3:
@@ -227,8 +270,6 @@ def main():
     # Ctrl+C must not shut down the context: a running Nav2 goal still has to be cancelled
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = NavTest()
-    if not node.points:
-        raise SystemExit('Nincs pontfajl (-p points:=...)')
     try:
         node.run_goals() if node.mode == 'goals' else node.run_static()
     except (KeyboardInterrupt, EOFError):
