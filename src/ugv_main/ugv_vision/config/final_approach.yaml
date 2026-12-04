@@ -11,13 +11,13 @@ final_approach:
     align_tolerance: 30.0    # px, ~1.6 deg; keep above the overshoot at min_angular
     realign_threshold: 60.0  # px
     angular_gain: 0.002      # rad/s per px
-    max_angular: 0.3
-    min_angular: 0.15        # rad/s, in-place floor: smaller turns do not break loose (driver FF ~40 duty)
+    max_angular: 0.5
+    min_angular: 0.25        # rad/s, in-place floor: smaller turns do not break loose (driver FF ~40 duty)
     focal_px: 1150.0         # px per rad of robot turn (bag 2026-11-30: ~1240 at 0.5 m; fx 917, camera ahead of the turn centre)
     turn_lead: 2.0           # deg, ALIGN turn stops this early: odometry lag ~1.5 deg + coasting ~1 deg
     # Farm litter: 0.08 m/s does not move the robot (test room floor: max 0.12, slow 0.08 was fine)
-    max_linear: 0.20
-    slow_linear: 0.15        # also the blind segment speed
+    max_linear: 0.40
+    slow_linear: 0.25        # also the blind segment speed
     slow_rows: 100.0         # px above v_stop
     heading_gain: 1.0        # blind segment
     heading_deadband: 3.0    # deg, blind segment: straight (driver holds zero yaw rate) below this

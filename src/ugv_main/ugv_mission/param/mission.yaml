@@ -8,6 +8,7 @@
     # [x, y, yaw_deg] in map, dock_server.dock_distance in front of the charger contacts,
     # facing the charger. dock_server resets the EKF heading to this yaw on the charger.
     predock_pose: [0.464, -0.964, -174.1]  # measured 2026-11-06
+    #predock_pose: [77.253, 11.596, 4.7]  # telep
     dock_distance: 1.0        # m, predock_pose -> charger contacts
 
 mission_planner:
