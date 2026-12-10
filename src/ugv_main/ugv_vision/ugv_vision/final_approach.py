@@ -29,6 +29,7 @@ Follows one target: the largest bbox at the start, then the nearest one to it.
   Succeeds with result true = pickup confirmed (fewer than verify_frames such messages),
   false = the target is still visible. Getting stuck only ends the reverse early.
 Publishes straight to cmd_vel: call it only while Nav2 is idle.
+Enables the detector (detector_enable_service, std_srvs/SetBool) for the action only.
 """
 import math
 import threading
@@ -42,6 +43,7 @@ from rclpy.node import Node
 from rclpy.time import Time
 
 from geometry_msgs.msg import Twist
+from std_srvs.srv import SetBool
 from tf2_ros import Buffer, TransformException, TransformListener
 from vision_msgs.msg import Detection2DArray
 
@@ -103,6 +105,8 @@ class FinalApproach(Node):
         self.verify_distance = p('verify_distance', 0.8).value
         self.verify_frames = p('verify_frames', 3).value
         self.verify_min_bottom = p('verify_min_bottom', 0.0).value
+        self.detector_service = p('detector_enable_service', '/dead_chicken_detector/enable').value
+        self.detector_wait = p('detector_wait', 5.0).value
 
         self._lock = threading.Lock()
         self._dets = []  # latest message: [(u, bottom, area)]
@@ -119,6 +123,9 @@ class FinalApproach(Node):
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.cmd_pub = self.create_publisher(Twist, 'cmd_vel', 10)
+        self._detector_cli = (self.create_client(SetBool, self.detector_service,
+                                                 callback_group=ReentrantCallbackGroup())
+                              if self.detector_service else None)
         self.create_subscription(
             Detection2DArray, p('detections_topic', '/dead_chicken/detections_cam').value,
             self._on_detections, 10)
@@ -196,6 +203,9 @@ class FinalApproach(Node):
         try:
             if start is None:
                 raise Failed(f'no TF {self.odom_frame} -> {self.base_frame}')
+            if self._enable_detector(True):
+                self._wait_detections(start)
+                t0 = time.monotonic()
             if command == 'verify':
                 result = not self._verify(start, t0)
             else:
@@ -210,6 +220,7 @@ class FinalApproach(Node):
             reason = f'{type(e).__name__}: {e}'
         finally:
             self._stop()
+            self._enable_detector(False)
             with self._lock:
                 self._target = None
             self._busy = False
@@ -504,6 +515,25 @@ class FinalApproach(Node):
             self._stop()
 
     # ----------------------------------------------------------------- helpers
+
+    def _enable_detector(self, on):
+        """False if there is no detector service (e.g. apriltag_detector publishes always)."""
+        if self._detector_cli is None:
+            return False
+        if not self._detector_cli.wait_for_service(timeout_sec=1.0 if on else 0.0):
+            if on:
+                self.get_logger().warn(f'{self.detector_service} not available, '
+                                       f'using the detections as they come')
+            return False
+        self._detector_cli.call_async(SetBool.Request(data=on))
+        return True
+
+    def _wait_detections(self, start):
+        msgs, end = self._msgs, time.monotonic() + self.detector_wait
+        while self._msgs == msgs:
+            if time.monotonic() > end:
+                raise Failed(f'no detection message {self.detector_wait} s after enabling the detector')
+            self._tick(math.inf, start)
 
     def _u_target(self, bottom):
         return self.u_target + self.u_target_slope * bottom

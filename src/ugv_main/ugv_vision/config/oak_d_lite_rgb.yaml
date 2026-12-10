@@ -6,3 +6,7 @@
       i_enable_ir: false
       i_nn_type: none
       i_pipeline_type: RGB
+      # USB hub resets leave the device in X_LINK_ERROR otherwise.
+      i_restart_on_diagnostics_error: true
+    rgb:
+      i_fps: 10.0  # final approach needs ~10 Hz; bags 2026-12-01: ~20 fps camera, ~13-17 Hz detector

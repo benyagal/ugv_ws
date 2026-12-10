@@ -47,5 +47,7 @@ final_approach:
     verify_frames: 3         # detection messages with the target = pickup failed
     verify_min_bottom: 0.0   # px, ignore detections ending above this row (far carcasses); 0 = any
     detections_topic: /dead_chicken/detections_cam
+    detector_enable_service: /dead_chicken_detector/enable  # "" = do not toggle
+    detector_wait: 5.0       # s, first detection message after enabling (DDS discovery)
     odom_frame: odom
     robot_base_frame: base_footprint

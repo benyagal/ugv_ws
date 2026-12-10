@@ -5,6 +5,8 @@ YOLOv8 TensorRT engine (1x3xNxN in, 1x(4+classes)xA out, no NMS inside).
   sub  image_topic        sensor_msgs/Image (bgr8 / rgb8)
   pub  detections_topic   vision_msgs/Detection2DArray (original image pixels)
   pub  debug_topic        sensor_msgs/Image, only while someone subscribes
+  srv  ~/enable           std_srvs/SetBool, subscribes to the image only while enabled
+                          (start_enabled, default false; final_approach toggles it)
 
 Runs in the detector container (TensorRT + Jetson GPU); needs no cv_bridge and
 no colcon build: PYTHONPATH=<ugv_vision dir> python3 -m ugv_vision.dead_chicken_detector
@@ -19,6 +21,7 @@ import tensorrt as trt
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image
+from std_srvs.srv import SetBool
 from vision_msgs.msg import Detection2D, Detection2DArray, ObjectHypothesisWithPose
 
 from ugv_vision.image_utils import bgr_to_image, image_to_bgr
@@ -109,16 +112,37 @@ class DeadChickenDetector(Node):
         self.stats_period = p('stats_period', 10.0).value
 
         self.model = TrtYolo(engine)
+        # first inference is slow (lazy CUDA init): not during the first final approach
+        self.model.infer(np.zeros((3, self.model.size, self.model.size), np.float32))
         self.det_pub = self.create_publisher(
             Detection2DArray, p('detections_topic', '/dead_chicken/detections_cam').value, 10)
         self.debug_pub = self.create_publisher(
             Image, p('debug_topic', '/dead_chicken/debug_image').value, 1)
-        self.create_subscription(Image, p('image_topic', '/oak/rgb/image_raw').value,
-                                 self._on_image, qos_profile_sensor_data)
+        self.image_topic = p('image_topic', '/oak/rgb/image_raw').value
+        self._image_sub = None
         self._n, self._t_sum, self._t_max = 0, 0.0, 0.0
         self._last_stats = time.monotonic()
+        self.create_service(SetBool, '~/enable', self._on_enable)
         self.get_logger().info(f'Engine {engine} loaded, input {self.model.size}px, '
                                f'conf {self.conf}, iou {self.iou}')
+        self._set_enabled(p('start_enabled', False).value)
+
+    def _set_enabled(self, on):
+        if on and self._image_sub is None:
+            self._image_sub = self.create_subscription(
+                Image, self.image_topic, self._on_image, qos_profile_sensor_data)
+            self._n, self._t_sum, self._t_max = 0, 0.0, 0.0
+            self._last_stats = time.monotonic()
+        elif not on and self._image_sub is not None:
+            self.destroy_subscription(self._image_sub)
+            self._image_sub = None
+        self.get_logger().info('enabled' if on else 'disabled (~/enable to start)')
+
+    def _on_enable(self, request, response):
+        self._set_enabled(request.data)
+        response.success = True
+        response.message = 'enabled' if request.data else 'disabled'
+        return response
 
     def _letterbox(self, img):
         size = self.model.size
