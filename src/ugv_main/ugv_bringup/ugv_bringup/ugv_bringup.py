@@ -1,6 +1,6 @@
 import rclpy
 from rclpy.node import Node
-from std_msgs.msg import Header, Float32MultiArray, Float32
+from std_msgs.msg import Header, Float32MultiArray, Float32, Int32MultiArray
 from sensor_msgs.msg import Imu, MagneticField
 from geometry_msgs.msg import Twist
 
@@ -42,6 +42,8 @@ class UgvBringup(Node):
         self.imu_data_raw_publisher_ = self.create_publisher(Imu, "imu/data_raw", 100)
         self.imu_mag_publisher_ = self.create_publisher(MagneticField, "imu/mag", 100)
         self.odom_publisher_ = self.create_publisher(Float32MultiArray, "odom/odom_raw", 100)
+        # Raw cumulative counts FL, RL, FR, RR (odom_raw only uses FL and FR).
+        self.wheel_encoders_publisher_ = self.create_publisher(Int32MultiArray, "wheel_encoders", 50)
         self.motion_publisher_ = self.create_publisher(Twist, "motion_raw", 50)
         self.voltage_publisher_ = self.create_publisher(Float32, "voltage", 50)
 
@@ -80,6 +82,16 @@ class UgvBringup(Node):
         # 4 runs of ~115-516 deg, ratio range 1.011-1.036).
         GYRO_Z_SCALE_CORRECTION = 1.015
         self.gyro_z_scale_correction = GYRO_Z_SCALE_CORRECTION
+
+        # ZUPT: 80 s startup calibration leaves ~0.0085 deg/s (1 sigma) bias error
+        # (drift_room_3 Allan deviation), so while the wheels are still the yaw
+        # rate is forced to 0 and the gz bias keeps averaging.
+        self.ZUPT_STILL_TIME = 1.0
+        # Gyro gate so a frozen encoder feed cannot zero a real rotation [rad/s].
+        self.ZUPT_MAX_WZ = 0.035
+        # ~120 s time constant at 25 Hz.
+        self.ZUPT_BIAS_ALPHA = 0.04 / 120.0
+        self._last_wheel_motion = self.get_clock().now()
         self.get_logger().info(
             f"Calibrating gyro bias ({self.GYRO_CALIBRATION_SAMPLES} samples) - keep the robot completely stationary..."
         )
@@ -122,6 +134,14 @@ class UgvBringup(Node):
         wx = gx - self.gyro_bias["gx"]
         wy = gy - self.gyro_bias["gy"]
         wz = (gz - self.gyro_bias["gz"]) * self.gyro_z_scale_correction
+        still_s = (self.get_clock().now() - self._last_wheel_motion).nanoseconds * 1e-9
+        if still_s >= self.ZUPT_STILL_TIME and abs(wz) < self.ZUPT_MAX_WZ:
+            self.gyro_bias["gz"] += self.ZUPT_BIAS_ALPHA * (gz - self.gyro_bias["gz"])
+            wz = 0.0
+            self.get_logger().info(
+                f"ZUPT active, gz bias={self.gyro_bias['gz']:.5f} rad/s",
+                throttle_duration_sec=60.0,
+            )
         if self.imu_flipped:
             # 180 deg about x: y and z axes reverse, x stays.
             ay, az, wy, wz = -ay, -az, -wy, -wz
@@ -151,6 +171,8 @@ class UgvBringup(Node):
 
     def publish_odom_raw(self):
         encoder = self.car.get_motor_encoder()
+        if self._last_encoder is not None and tuple(encoder) != tuple(self._last_encoder):
+            self._last_wheel_motion = self.get_clock().now()
         if self._last_encoder is not None:
             self._left_m += (encoder[0] - self._last_encoder[0]) * METERS_PER_PULSE
             self._right_m += (encoder[2] - self._last_encoder[2]) * METERS_PER_PULSE
@@ -158,6 +180,7 @@ class UgvBringup(Node):
 
         msg = Float32MultiArray(data=[self._left_m, self._right_m])
         self.odom_publisher_.publish(msg)
+        self.wheel_encoders_publisher_.publish(Int32MultiArray(data=[int(e) for e in encoder]))
 
     def publish_motion_raw(self):
         # Uncorrected firmware speed telemetry - ugv_driver applies its own

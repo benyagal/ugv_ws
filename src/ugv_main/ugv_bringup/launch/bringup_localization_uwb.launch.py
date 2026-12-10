@@ -130,7 +130,8 @@ def generate_launch_description():
         output='screen',
         parameters=[
             {'use_sim_time': LaunchConfiguration('use_sim_time')},
-            {'do_bias_estimation': True},
+            # ugv_bringup's ZUPT owns the gz bias; this estimator overcorrected (drift_room_3).
+            {'do_bias_estimation': False},
             {'do_adaptive_gain': True},
             # Magnetometer ruled out (dominated by the robot's own motors/
             # chassis, confirmed non-monotonic during a clean rotation).

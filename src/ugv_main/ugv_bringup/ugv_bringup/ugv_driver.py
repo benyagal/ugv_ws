@@ -283,6 +283,10 @@ class UgvDriver(Node):
             Bool, 'charging', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.charging_pub.publish(Bool(data=False))
 
+        # data: target_lin, target_ang, measured_lin, measured_ang, gyro_feedback,
+        # duty_lin, duty_ang, left_duty, right_duty, pivoting, stall_hold
+        self.debug_pub = self.create_publisher(Float32MultiArray, 'drive_debug', 10)
+
     # Callback for processing velocity commands - just records the latest
     # target; the actual motor control happens in control_loop() below.
     def cmd_vel_callback(self, msg):
@@ -377,7 +381,7 @@ class UgvDriver(Node):
         if self._stalled_sign != 0.0:
             same_turn = self.target_angular * self._stalled_sign > 0.0
             if same_turn and now - self._stalled_at < STALL_HOLD_TIME:
-                self.car.set_motor(0, 0, 0, 0)
+                self.drive(0, 0, measured_angular)
                 return
             self._stalled_sign = 0.0
             self.get_logger().info(
@@ -392,7 +396,7 @@ class UgvDriver(Node):
             self.linear_ctrl.reset()
             self.angular_ctrl.reset()
             self._stall_since = None
-            self.car.set_motor(0, 0, 0, 0)
+            self.drive(0, 0, measured_angular)
             return
 
         # min(): a blocked robot with a forward command still needs the stiction offset.
@@ -413,7 +417,7 @@ class UgvDriver(Node):
         elif self.detect_stall(now, duty_ang, measured_angular, angular_closed):
             self.linear_ctrl.reset()
             self.angular_ctrl.reset()
-            self.car.set_motor(0, 0, 0, 0)
+            self.drive(0, 0, measured_angular, duty_lin, duty_ang)
             return
 
         # m1=front-left, m2=rear-left, m3=front-right, m4=rear-right (see
@@ -427,7 +431,14 @@ class UgvDriver(Node):
         left = -duty_lin + duty_ang
         right = -duty_lin - duty_ang
 
-        self.car.set_motor(int(round(left)), int(round(left)), int(round(right)), int(round(right)))
+        self.drive(int(round(left)), int(round(right)), measured_angular, duty_lin, duty_ang)
+
+    def drive(self, left, right, measured_angular, duty_lin=0.0, duty_ang=0.0):
+        self.car.set_motor(left, left, right, right)
+        self.debug_pub.publish(Float32MultiArray(data=[float(v) for v in (
+            self.target_linear, self.target_angular, self.measured_linear, measured_angular,
+            self._gyro_active, duty_lin, duty_ang, left, right,
+            self._pivot_sign != 0.0, self._stalled_sign != 0.0)]))
 
     def update_pivot(self, now, measured_angular, angular_closed):
         """Return True while a non-turning arc is being driven as an in-place turn."""
