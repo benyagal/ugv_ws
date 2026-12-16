@@ -33,8 +33,8 @@ double normalizeAngle(double a)
 
 // Recovery for UWB jumps that put the robot inside or right next to a wall in the
 // costmap, where the planner, TEB, Spin and BackUp all refuse to move. Drives without
-// collision checking to the nearest point with target_clearance that is connected to
-// the goal. Returns FAILURE at once when the robot is not near a wall, so the
+// collision checking to the nearest point with target_clearance on the goal's side of
+// the wall. Returns FAILURE at once when the robot is not near a wall, so the
 // ordinary recoveries run instead.
 class WallEscape : public BT::StatefulActionNode
 {
@@ -140,8 +140,9 @@ private:
       return BT::NodeStatus::FAILURE;
     }
 
-    // Cells connected to the goal, so a robot "inside" a wall escapes to the goal's side.
-    std::vector<uint8_t> reachable;
+    // Path steps from the goal (-1: not connected). The far side of a thin row is connected
+    // too, but only around the row's end (bag 2026-12-11: 132 m instead of 9 m).
+    std::vector<int> goal_steps;
     geometry_msgs::msg::PoseStamped goal;
     if (getInput("goal", goal) &&
       (goal.header.frame_id.empty() || goal.header.frame_id == map_frame))
@@ -149,19 +150,19 @@ private:
       const int gi = static_cast<int>(std::floor((goal.pose.position.x - ox) / res));
       const int gj = static_cast<int>(std::floor((goal.pose.position.y - oy) / res));
       if (inBounds(gi, gj) && cellValue(gi, gj) != kLethal) {
-        reachable.assign(grid.data.size(), 0);
+        goal_steps.assign(grid.data.size(), -1);
         std::deque<std::pair<int, int>> queue{{gi, gj}};
-        reachable[gj * width + gi] = 1;
-        const int steps[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        goal_steps[gj * width + gi] = 0;
+        const int moves[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
         while (!queue.empty()) {
           const auto [i, j] = queue.front();
           queue.pop_front();
-          for (const auto & s : steps) {
-            const int ni = i + s[0], nj = j + s[1];
-            if (inBounds(ni, nj) && !reachable[nj * width + ni] &&
+          for (const auto & m : moves) {
+            const int ni = i + m[0], nj = j + m[1];
+            if (inBounds(ni, nj) && goal_steps[nj * width + ni] < 0 &&
               cellValue(ni, nj) != kLethal)
             {
-              reachable[nj * width + ni] = 1;
+              goal_steps[nj * width + ni] = goal_steps[j * width + i] + 1;
               queue.emplace_back(ni, nj);
             }
           }
@@ -169,7 +170,7 @@ private:
       }
     }
 
-    struct Candidate {double dist, x, y;};
+    struct Candidate {double dist, x, y; int steps;};
     std::vector<Candidate> candidates;
     const int search_reach = static_cast<int>(std::ceil(search_radius / res));
     for (int j = cj - search_reach; j <= cj + search_reach; ++j) {
@@ -177,28 +178,34 @@ private:
         if (!inBounds(i, j) || cellValue(i, j) == kLethal || cellValue(i, j) < 0) {
           continue;
         }
-        if (!reachable.empty() && !reachable[j * width + i]) {
+        const int steps = goal_steps.empty() ? 0 : goal_steps[j * width + i];
+        if (steps < 0) {
           continue;
         }
         const double d = std::hypot(cellX(i) - rx, cellY(j) - ry);
-        if (d <= search_radius) {
-          candidates.push_back({d, cellX(i), cellY(j)});
+        if (d <= search_radius && clearance(cellX(i), cellY(j)) >= target_clearance) {
+          candidates.push_back({d, cellX(i), cellY(j), steps});
         }
       }
     }
-    std::sort(
-      candidates.begin(), candidates.end(),
-      [](const Candidate & a, const Candidate & b) {return a.dist < b.dist;});
-    const auto target = std::find_if(
-      candidates.begin(), candidates.end(),
-      [&](const Candidate & c) {return clearance(c.x, c.y) >= target_clearance;});
-    if (target == candidates.end()) {
+    if (candidates.empty()) {
       RCLCPP_WARN(
         node_->get_logger(),
         "WallEscape: %.2f m from a wall at (%.2f, %.2f), no point with %.2f m clearance "
         "within %.1f m", robot_clearance, rx, ry, target_clearance, search_radius);
       return BT::NodeStatus::FAILURE;
     }
+    std::sort(
+      candidates.begin(), candidates.end(),
+      [](const Candidate & a, const Candidate & b) {return a.dist < b.dist;});
+    // Same-side points within search_radius differ by < 3 * search_radius of path.
+    const int max_steps = std::min_element(
+      candidates.begin(), candidates.end(),
+      [](const Candidate & a, const Candidate & b) {return a.steps < b.steps;})->steps +
+      static_cast<int>(std::ceil(3.0 * search_radius / res));
+    const auto target = std::find_if(
+      candidates.begin(), candidates.end(),
+      [&](const Candidate & c) {return c.steps <= max_steps;});
 
     // Driven in odom: the map pose jumps with UWB, odom is smooth.
     geometry_msgs::msg::PointStamped point;
