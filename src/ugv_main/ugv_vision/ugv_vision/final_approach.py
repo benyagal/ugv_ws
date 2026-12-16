@@ -318,6 +318,9 @@ class FinalApproach(Node):
             if age > self.lost_timeout:
                 self._stop()
                 mode = None
+                if cross is None and bottom >= self.v_stop:
+                    # crossed v_stop while coasting in an ALIGN turn (bag 2026-12-11)
+                    cross = self._pose(stamp) or self._pose()
                 if cross is not None and self.blind_distance > 0.0:
                     # coasted past v_stop: the target left the image at the bottom edge
                     self.get_logger().warn(f'target lost after v_stop (last bottom {bottom:.0f}, '

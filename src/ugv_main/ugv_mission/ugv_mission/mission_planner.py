@@ -11,7 +11,8 @@ UNLOAD, GOTO_DOCK, DOCKING, UNDOCKING.
 
 Pickup check (verify_pickup): after the gripper cycle /final_approach 'verify' reverses
 and looks; if the target is still visible, final approach + pickup again, at most
-pickup_attempts times in total.
+pickup_attempts times in total. A failed final approach is retried the same way: 'verify'
+back-off first, again only if the target is still visible.
 
 Placeholders (until implemented):
   - Charging: after /dock the mission ends (IDLE). The next start undocks
@@ -373,8 +374,13 @@ class MissionPlanner(Node):
                     res = self._run_action(self._final_approach, Behavior.Goal(command='approach'),
                                            self.final_approach_timeout, cancel_on_pause=True)
                     if res != 'ok':
-                        self._finish(c, FAILED, f'final approach {res}')
-                        return
+                        if (res != 'failed' or attempt == self.pickup_attempts
+                                or not self._target_visible()):
+                            self._finish(c, FAILED, f'final approach {res}')
+                            return
+                        self.get_logger().warn(f"Chicken #{c['id']}: final approach failed, target "
+                                               f"still visible, retry {attempt + 1}/{self.pickup_attempts}")
+                        continue
 
                 self._state = 'PICKUP'
                 res = self._run_action(self._gripper, Behavior.Goal(command='pickup'),
@@ -406,6 +412,13 @@ class MissionPlanner(Node):
             raise
         finally:
             self._current = None
+
+    def _target_visible(self):
+        """Back off with /final_approach 'verify' (straight on odometry); True if the target is seen."""
+        self._state = 'VERIFY'
+        res, result = self._send(self._final_approach, Behavior.Goal(command='verify'),
+                                 self.final_approach_timeout, cancel_on_pause=True)
+        return res == 'ok' and not result.result
 
     def _finish(self, c, state, error=''):
         c['state'] = state
