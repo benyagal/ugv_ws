@@ -98,9 +98,14 @@ class MissionPlanner(Node):
         self.verify_pickup = p('verify_pickup', True).value
         self.pickup_attempts = max(1, p('pickup_attempts', 3).value)
         self.dedupe_radius = p('dedupe_radius', 0.5).value
-        self.approach_distance = p('approach_distance', 1.5).value
+        dist = p('approach_distance', [1.5], ParameterDescriptor(dynamic_typing=True)).value
+        self.approach_distance = [float(v) for v in (dist if isinstance(dist, (list, tuple)) else [dist])]
         self.approach_clearance = p('approach_clearance', 0.2).value
+        self.approach_line_skip = p('approach_line_skip', 0.35).value
         self.nav_attempts = p('nav_attempts', 2).value
+        # Empty = APPROACH_OFFSETS_DEG relative to the robot's side.
+        self.approach_angles = [float(a) for a in p(
+            'approach_angles_deg', [], ParameterDescriptor(dynamic_typing=True)).value or []]
         self.chicken_timeout = p('chicken_timeout', 300.0).value
         self.gripper_timeout = p('gripper_timeout', 60.0).value
         self.storage_capacity = p('storage_capacity', 3).value
@@ -425,10 +430,14 @@ class MissionPlanner(Node):
         for i, pose in enumerate(candidates[:self.nav_attempts]):
             self._state = 'GOTO_APPROACH'
             res = self._navigate(pose, deadline - time.monotonic())
+            if res == 'unavailable':
+                # Nav2 may already be driving to it (lost goal response); resending is harmless.
+                self.get_logger().warn(f"Chicken #{c['id']}: approach {i + 1} unavailable, resending")
+                res = self._navigate(pose, deadline - time.monotonic())
             if res == 'ok':
                 return True
             self.get_logger().warn(f"Chicken #{c['id']}: approach {i + 1} {res}")
-            if res == 'timeout':
+            if res in ('timeout', 'unavailable'):
                 break
         self._finish(c, FAILED, f'navigation {res}')
         return False
@@ -437,15 +446,39 @@ class MissionPlanner(Node):
         if self._costmap is None:
             self.get_logger().warn('No global costmap received, approach pose not checked')
         base = math.atan2(robot[1] - c['y'], robot[0] - c['x'])
+        if self.approach_angles:
+            angles = sorted((math.radians(a) for a in self.approach_angles),
+                            key=lambda a: abs(math.atan2(math.sin(a - base), math.cos(a - base))))
+        else:
+            angles = [base + math.radians(off) for off in APPROACH_OFFSETS_DEG]
         out = []
-        for off in APPROACH_OFFSETS_DEG:
-            a = base + math.radians(off)
-            x = c['x'] + self.approach_distance * math.cos(a)
-            y = c['y'] + self.approach_distance * math.sin(a)
-            if self._is_free(x, y):
-                yaw = math.atan2(-math.sin(a), -math.cos(a))  # facing the chicken
-                out.append((x, y, yaw))
+        for d in self.approach_distance:
+            for a in angles:
+                x = c['x'] + d * math.cos(a)
+                y = c['y'] + d * math.sin(a)
+                if self._is_free(x, y) and self._line_free(c['x'], c['y'], a, d):
+                    yaw = math.atan2(-math.sin(a), -math.cos(a))  # facing the chicken
+                    out.append((x, y, yaw))
         return out
+
+    def _line_free(self, cx, cy, a, d):
+        """Straight final-approach line from the approach pose to approach_line_skip from the chicken."""
+        grid = self._costmap
+        if grid is None:
+            return True
+        info = grid.info
+        res = info.resolution
+        s = self.approach_line_skip
+        while s < d:
+            i = int(math.floor((cx + s * math.cos(a) - info.origin.position.x) / res))
+            j = int(math.floor((cy + s * math.sin(a) - info.origin.position.y) / res))
+            if not (0 <= i < info.width and 0 <= j < info.height):
+                return False
+            v = grid.data[j * info.width + i]
+            if v < 0 or v >= BLOCKED_COST:
+                return False
+            s += res / 2.0
+        return True
 
     def _is_free(self, x, y):
         grid = self._costmap

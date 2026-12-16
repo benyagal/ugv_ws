@@ -21,9 +21,16 @@ mission_planner:
     final_approach_action: /final_approach  # "" = skip the visual final approach
 
     dedupe_radius: 0.5        # m, repeated reports closer than this = same chicken
-    approach_distance: 1.5    # m, Nav2 goal distance from the chicken, facing it
+    # m, Nav2 goal distance from the chicken, facing it; tried in this order (all directions per distance).
+    # Chicken in a feeder gap: the corridor allows only ~0.55-1.1 m across the row.
+    approach_distance: [1.0, 1.5, 0.7]
     approach_clearance: 0.2   # m, radius around the approach pose that must be free in the global costmap
+    approach_line_skip: 0.35  # m, the approach line must be free from the pose up to this distance from the chicken
     nav_attempts: 2           # approach directions tried before the chicken is marked failed
+    # Allowed approach sides in the map frame (deg, 0 = approach pose at +x of the chicken),
+    # tried nearest to the robot's side first. Not set = all around (the approach line check
+    # rejects poses behind a feeder / drinker line).
+    # approach_angles_deg: [0.0, 180.0]
     chicken_timeout: 300.0    # s, navigation time limit per chicken (also per unload / dock trip)
     final_approach_timeout: 150.0  # s, search (~50 s for 360 deg) + approach (final_approach timeout 60 s)
     verify_pickup: true            # after pickup: reverse (verify_distance in final_approach.yaml) and look
