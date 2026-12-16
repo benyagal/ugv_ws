@@ -4,5 +4,7 @@
       i_enable_imu: false
       i_enable_ir: false
       i_nn_type: none
+      # USB hub resets leave the device in X_LINK_ERROR otherwise.
+      i_restart_on_diagnostics_error: true
     stereo:
       i_subpixel: true

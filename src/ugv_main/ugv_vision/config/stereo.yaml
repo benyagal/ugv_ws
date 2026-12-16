@@ -4,6 +4,8 @@
       i_enable_ir: false
       i_nn_type: none
       i_pipeline_type: STEREO
+      # USB hub resets leave the device in X_LINK_ERROR otherwise.
+      i_restart_on_diagnostics_error: true
     pipeline_gen:
       i_enable_imu: false
     stereo:
